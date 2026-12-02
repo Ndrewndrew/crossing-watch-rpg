@@ -22,7 +22,7 @@ function advance(trek:Trek, stopped:()=>boolean, combat=false) {
     const nearby = opponent ? 2.31 : 1
     const move = d > nearby ? {x:(target.x-trek.hero.x)/d,z:(target.z-trek.hero.z)/d} : {x:0,z:0}
     const boss = trek.warden
-    const mist = boss?.intent?.kind === 'mist' && distance(trek.hero,boss)<trek.stats.sealReach && !trek.cooldowns.seal && !trek.gcd
+    const mist = boss?.intent?.kind === 'mist' && distance(trek.hero,boss)<trek.interruptRange && !trek.cooldowns.seal && !trek.gcd
     const threat = trek.enemiesAlive.find(enemy=>enemy.intent && enemy.intent.time<=.16 && castContains(enemy,enemy.intent,trek.hero))
     const defensive = threat && !mist && !trek.cooldowns.roll
     if(defensive) {
@@ -88,6 +88,18 @@ test('A new ranger can finish the questline with normal game actions', () => {
   console.log('Active gameplay:',trek.seconds.toFixed(1),'seconds')
 
 })
+
+for (const kit of ['guardian','scout'] as const) {
+  test(kit+' can complete the crossing and keep the chosen weapon',()=>{
+    const trek=new Trek({quest:'meet',kit,lit:[false,false,false],huntKills:0,seconds:0})
+    advance(trek,()=>!!trek.prompt)
+    tick(trek,{x:0,z:0,interact:true})
+    advance(trek,()=>trek.quest==='light',true)
+    defend(trek)
+    advance(trek,()=>trek.quest==='report',true)
+    assert.equal(new Trek(trek.checkpoint).kit,kit)
+  })
+}
 
 test('Seal interrupts the Warden mist cast after leveling up', () => {
   const trek=new Trek({quest:'warden',lit:[true,true,true],huntKills:3,seconds:0})

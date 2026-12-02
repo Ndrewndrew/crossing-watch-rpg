@@ -1,15 +1,17 @@
 import { orders, posts } from './orders.ts'
-import { touchesFootprint, type CameraObstacle } from './camera_clearance.ts'
+import { clearCameraFraction, touchesFootprint, type CameraObstacle, type CameraPoint } from './camera_clearance.ts'
+import { kits, type Kit } from './combat_kits.ts'
 import { talentRows, talentStats, thresholds } from './talents.ts'
 
 export type Point = { x: number; z: number }
 export type Quest = 'meet' | 'hunt' | 'light' | 'warden' | 'report' | 'pass' | 'watch' | 'anchors' | 'sentinel' | 'clear' | 'orders' | 'dawn'
-export type Skill = 'strike' | 'seal' | 'heal' | 'roll'
+export type Skill = 'strike' | 'seal' | 'heal' | 'roll' | 'tactic'
 export type EnemyKind = 'hound' | 'sentry' | 'warden' | 'sentinel'
 export type Cast = 'fang' | 'arc' | 'mist' | 'rush' | 'bolt' | 'mend' | 'jab'
 export const strikeSpirit = 4
+const baseSealReach = talentStats([]).sealReach
 const ritualWaves = { light:[0,8,8,7,8], anchors:[0,10,10,8,9,8] } as const
-export const skillLevel: Record<Skill, number> = { strike: 1, seal: 2, heal: 1, roll: 1 }
+export const skillLevel: Record<Skill, number> = { strike: 1, seal: 2, heal: 1, roll: 1, tactic: 1 }
 export const interruptible = (kind: Cast) => kind === 'mist' || kind === 'mend'
 export const castShape = (cast: Cast) => cast === 'mend' ? 'aid' : cast === 'mist' || cast === 'jab' ? 'circle' : cast === 'arc' ? 'cone' : 'lane'
 export const laneStart = -.17
@@ -29,7 +31,7 @@ export const enemyName: Record<EnemyKind, string> = {
 export const isBoss = (kind: EnemyKind) => kind === 'warden' || kind === 'sentinel'
 export const banksideTrees = [[12,14,6.6],[-10,24,5.1],[-22,12,6.4],[8,-26,7.2],[22,-35,8.3],[-16,-25,6.7]] as const
 const lairs = [{ x: -10, z: 9 }, { x: 10, z: 7 }, { x: 4.4, z: -4.6 }]
-export const actionLength: Record<Skill, number> = { strike: .45, seal: .42, heal: .58, roll: .28 }
+export const actionLength: Record<Skill, number> = { strike: .45, seal: .42, heal: .58, roll: .28, tactic: .37 }
 export const strikeContact = .19
 export const meleeReach = 3.05
 export const globalRecharge = .85
@@ -112,12 +114,13 @@ export function castContains(origin: Point, intent: Pick<Intent, 'kind' | 'yaw'>
 }
 
 export type Intent = { allyId?: string; kind: Cast; time: number; yaw: number }
-export type Enemy = Point & { id: string; title?: string; kind: EnemyKind; hp: number; hpMax: number; yaw: number; stagger: number; ready: number; intent?: Intent; casts: number; reaction: number; release: number; followUp?: boolean; mendReady?: number; lunge?: number }
+export type Enemy = Point & { id: string; title?: string; kind: EnemyKind; hp: number; hpMax: number; yaw: number; stagger: number; ready: number; intent?: Intent; casts: number; reaction: number; release: number; followUp?: boolean; mendReady?: number; lunge?: number; snared?: number; alert?: number }
 export type Action = { skill: Skill; age: number; target?: Enemy; reverse?: boolean }
-const effectDuration = { strike: .43, seal: .49, break: .63, heal: .72, mend: .72, hurt: .47, light: .7, miss: .34, roll: .56 }
+export type Arrow = { position: CameraPoint; target: Enemy; ttl: number; skill: 'strike' | 'seal' }
+const effectDuration = { shot: .27, brace: .46, snare: .76, strike: .43, seal: .49, break: .63, heal: .72, mend: .72, hurt: .47, light: .7, miss: .34, roll: .56 }
 export type Feedback = Point & {
   kind: keyof typeof effectDuration; ttl: number; duration: number; message?: string
-  yaw: number; height: number; from?: Point
+  yaw: number; height: number; from?: Point; kit?: Kit
 }
 export type Control = Point & { skill?: Skill; interact?: boolean; cycle?: boolean; visible?: string[]; select?: string; auto?: boolean; facing?: number }
 export type FieldLog = {order:number; job:number; group:number; started:boolean; decoded:boolean}
@@ -127,7 +130,7 @@ export function validLog(log:FieldLog) {
   return !!job && Number.isInteger(log.order) && Number.isInteger(log.job) && Number.isInteger(log.group) &&
     log.group>=0 && log.group<=job.groups.length && typeof log.started==='boolean' && typeof log.decoded==='boolean'
 }
-export type TrekSave = { field?:FieldLog; quest: Quest; lit: boolean[]; huntKills: number; seconds: number; hounds?: string[]; watchKills?: number; anchors?: boolean[]; talents?: string[] }
+export type TrekSave = { kit?: Kit; field?:FieldLog; quest: Quest; lit: boolean[]; huntKills: number; seconds: number; hounds?: string[]; watchKills?: number; anchors?: boolean[]; talents?: string[] }
 export const initialSave: TrekSave = { quest: 'meet', lit: [false, false, false], huntKills: 0, seconds: 0 }
 export const questName: Record<Quest, string> = {
   orders:'Field orders', dawn:'Dawn over the crossing', meet: 'Speak to Mira', hunt: 'Clear the road', light: 'Light the waybeacons',
@@ -148,11 +151,14 @@ function permitsSeparation(from: Point, to: Point, other: Point, kind: EnemyKind
 
 export class Trek {
   quest: Quest
+  kit?: Kit
+  brace = 0
+  readonly arrows: Arrow[] = []
   lit: boolean[]
   huntKills: number
   seconds: number
   readonly hero: Point & { hp: number; spirit: number; yaw: number; invulnerable: number; movement: number }
-  readonly cooldowns: Record<Skill, number> = { strike: 0, seal: 0, heal: 0, roll: 0 }
+  readonly cooldowns: Record<Skill, number> = { strike: 0, seal: 0, heal: 0, roll: 0, tactic: 0 }
   enemies: Enemy[] = []
   effects: Feedback[] = []
   action?: Action
@@ -185,9 +191,12 @@ export class Trek {
   get wardActive() { return this.quest==='orders' && this.job.kind==='ward' && this.field.started }
   get fieldTitle() { return this.quest==='orders' ? this.job.name : questName[this.quest] }
 
+  private readonly obstacles: readonly CameraObstacle[]
   private readonly cells = new Map<string,CameraObstacle[]>()
 
   constructor(saved: TrekSave = initialSave, obstacles: readonly CameraObstacle[] = []) {
+    this.obstacles = obstacles
+    this.kit = saved.kit
     for (const obstacle of obstacles) {
       const extent=obstacle.radius+.42
       for (let x=Math.floor((obstacle.x-extent)/5);x<=Math.floor((obstacle.x+extent)/5);x++) {
@@ -203,7 +212,7 @@ export class Trek {
     this.watchKills = saved.watchKills ?? 0
     this.anchors = saved.anchors ? [...saved.anchors] : [false,false,false]
     this.talents = [...(saved.talents ?? [])]
-    this.stats = talentStats(this.talents)
+    this.stats = talentStats(this.talents,this.kit)
     if (this.quest === 'sentinel' && !saved.anchors) this.quest = 'anchors'
     this.lit = [...saved.lit]
     this.huntKills = saved.huntKills
@@ -239,23 +248,59 @@ export class Trek {
     if (!this.upgrade?.some(talent => talent.id === id)) return false
     this.talents.push(id)
     const before = this.stats.health
-    this.stats = talentStats(this.talents)
+    this.stats = talentStats(this.talents,this.kit)
     this.hero.hp += this.stats.health - before
     this.checkpoint = this.snapshot()
     return true
   }
+  get loadout() { return this.kit ? kits[this.kit] : undefined }
+  get attackDamage() { return this.stats.melee - (this.kit === 'scout' ? 2 : 0) }
+  get attackRange() { return this.loadout?.range ?? meleeReach }
+  get interruptRange() {
+    const range = this.loadout?.interruptRange
+    return range === undefined ? this.stats.sealReach : range + this.stats.sealReach - baseSealReach
+  }
+  get canEquip() {
+    return !this.fallen && distance(this.hero,mira) < 3.2 &&
+      !this.ritual && !this.arrows.length && !this.enemiesAlive.some(enemy=>distance(this.hero,enemy)<15)
+  }
+  equip(kit: Kit) {
+    if (!this.canEquip) return false
+    this.kit = kit
+    this.stats = talentStats(this.talents,this.kit)
+    this.autoAttacking = false
+    this.action = undefined
+    this.brace = 0
+    this.checkpoint = this.snapshot()
+    return true
+  }
+  unlocked(skill: Skill) {
+    return skill === 'tactic' ? !!this.kit : this.level >= skillLevel[skill]
+  }
+  usesGlobal(skill: Skill) { return skill === 'seal' || skill === 'heal' || skill === 'tactic' }
+  skillName(skill: Skill) {
+    if (skill === 'strike') return this.loadout?.strike ?? 'Attack'
+    if (skill === 'seal') return this.loadout?.seal ?? 'Seal'
+    if (skill === 'tactic') return this.loadout?.tactic ?? ''
+    return skill === 'heal' ? 'Heal' : 'Roll'
+  }
   recovery(skill: Skill) {
     switch (skill) {
-      case 'strike': return this.stats.strikeCooldown
+      case 'strike': return this.stats.strikeCooldown + (this.kit === 'scout' ? .19 : 0)
       case 'seal': return this.stats.sealCooldown
       case 'heal': return this.stats.healCooldown
       case 'roll': return this.stats.rollCooldown
+      case 'tactic': return this.loadout?.tacticCooldown ?? 0
     }
   }
   private get sites() { return this.quest === 'light' ? beacons : anchorSites }
   private get completedSites() { return this.quest === 'light' ? this.lit : this.anchors }
   get waveSchedule() { return this.quest === 'anchors' ? ritualWaves.anchors : ritualWaves.light }
-  spiritCost(skill: Skill) { return skill === 'seal' ? 26 : skill === 'heal' ? this.stats.healCost : 0 }
+  spiritCost(skill: Skill) { return skill === 'seal' ? 26 : skill === 'heal' ? this.stats.healCost : skill === 'tactic' ? this.loadout?.tacticCost ?? 0 : 0 }
+  canInterrupt(enemy: Enemy) {
+    return this.unlocked('seal') && !this.cooldowns.seal && !this.gcd && this.hero.spirit >= this.spiritCost('seal') &&
+      distance(this.hero,enemy) <= this.interruptRange && (this.kit !== 'scout' || this.openShot(this.hero,enemy))
+  }
   get opened() { return this.quest === 'warden' || this.quest === 'report' || this.chapter >= 2 }
   get enemiesAlive() { return this.enemies.filter(enemy => enemy.hp > 0) }
   get warden() { return this.enemiesAlive.find(enemy => isBoss(enemy.kind)) }
@@ -263,8 +308,9 @@ export class Trek {
 
   get autoStatus() {
     if (!this.autoAttacking || !this.target) return ''
-    if (distance(this.hero, this.target) > meleeReach) return 'Move closer'
+    if (distance(this.hero, this.target) > this.attackRange) return 'Move closer'
     if (!this.faces(this.target)) return 'Face your target'
+    if (this.kit === 'scout' && !this.openShot(this.hero,this.target)) return 'Shot blocked'
     return 'Auto-attack'
   }
 
@@ -280,6 +326,7 @@ export class Trek {
 
   snapshot(): TrekSave {
     const save: TrekSave = { quest: this.quest, lit: [...this.lit], huntKills: this.huntKills, seconds: this.seconds }
+    if (this.kit) save.kit = this.kit
     if (this.quest==='orders' || this.quest==='dawn') save.field={...this.field}
     save.talents = [...this.talents]
     if (this.chapter >= 2) {
@@ -329,7 +376,7 @@ export class Trek {
       if(this.cargo && !this.enemiesAlive.length) return 'Carry the relic to '+posts[job.end!].name+'. Follow the gold marker.'
       if(!this.enemiesAlive.length) return 'Approach the next gold marker.'
       const wave='Encounter '+(field.group+1)+' / '+job.groups.length+'. '
-      return wave+(this.wardActive ? 'Strike from inside the blue ward.' : job.kind==='duel' ? 'Clear the guard and face '+job.name+'.' : 'Watch the caster. Save Seal for a heal or Mistcall.')
+      return wave+(this.wardActive ? 'Strike from inside the blue ward.' : job.kind==='duel' ? 'Clear the guard and face '+job.name+'.' : 'Watch the caster. Save '+this.skillName('seal')+' for a heal or Mistcall.')
     }
     const lights = this.lit.filter(Boolean).length
     if (this.ritual) {
@@ -337,18 +384,18 @@ export class Trek {
       if (distance(this.hero,this.sites[index]) > 13) return 'Return to the circle to continue the rite.'
       if (!this.enemiesAlive.length) return 'Next wave in ' + Math.max(1,Math.ceil(nextAt-elapsed)) + ' s.'
       return 'Wave ' + wave + ' of ' + this.waveSchedule.length + '. ' +
-        (this.enemiesAlive.some(enemy=>enemy.kind === 'sentry') ? 'The caster heals wounded allies. Interrupt it with Seal.' : 'After a pounce, the hound bites if you stay close.')
+        (this.enemiesAlive.some(enemy=>enemy.kind === 'sentry') ? 'The caster heals wounded allies. Interrupt it with '+this.skillName('seal')+'.' : 'After a pounce, the hound bites if you stay close.')
     }
     switch (this.quest) {
       case 'meet': return 'The ranger waits by the road.'
       case 'hunt': return 'Mist hounds · ' + this.huntKills + ' / 3. Roll out of the pounce line.'
       case 'light': return 'Beacons · ' + lights + ' / 3. Light a beacon and defend it.'
-      case 'warden': return 'Cross the bridge. Use Seal when the Warden begins Mistcall.'
+      case 'warden': return 'Cross the bridge. Use '+this.skillName('seal')+' when the Warden begins Mistcall.'
       case 'report': return 'Mira waits on the south bank.'
       case 'pass': return 'Cross the bridge and find the signal brazier beyond the stone pass.'
       case 'watch': return 'Hounds at the watch · ' + this.watchKills + ' / 2. Take them one at a time.'
       case 'anchors': return 'Shrines remaining · ' + this.anchors.filter(lit=>!lit).length + '. Approach a brazier and begin the rite.'
-      case 'sentinel': return 'The Sentinel opens with a charge. Sidestep it and save Seal for Mistcall.'
+      case 'sentinel': return 'The Sentinel opens with a charge. Sidestep it and save '+this.skillName('seal')+' for Mistcall.'
       default: return ''
     }
   }
@@ -393,7 +440,7 @@ export class Trek {
 
   private effect(kind: Feedback['kind'], at: Point, message?: string, height = 1, from?: Point, yaw = this.hero.yaw) {
     const duration = effectDuration[kind]
-    this.effects.push({ x: at.x, z: at.z, kind, message, height, from, yaw, ttl: duration, duration })
+    this.effects.push({ x: at.x, z: at.z, kind, message, height, from, yaw, kit: this.kit, ttl: duration, duration })
   }
 
   blocked(p: Point) {
@@ -624,11 +671,12 @@ export class Trek {
     if (this.hero.movement === 0) this.hero.yaw = yawTo(this.hero, this.target)
   }
 
-  private damage(enemy: Enemy, amount: number, kind: 'strike' | 'seal' | 'break') {
+  private damage(enemy: Enemy, amount: number, kind: 'strike' | 'seal' | 'break' | 'shot') {
     if(this.wardActive && distance(this.hero,this.dutySite)>10) { this.say('Return to the blue ward to deal damage.'); return }
     enemy.hp = Math.max(0, enemy.hp - amount)
     enemy.reaction = .2
-    const from = kind === 'strike' ? undefined : { x: this.hero.x, z: this.hero.z }
+    enemy.alert = 6
+    const from = kind === 'strike' || kind === 'shot' ? undefined : { x: this.hero.x, z: this.hero.z }
     this.effect(kind, enemy, '−' + amount, isBoss(enemy.kind) ? 1.45 : .72, from)
     if (enemy.hp > 0) {
       if (this.quest!=='orders' && isBoss(enemy.kind) && !this.reinforcement && enemy.hp <= enemy.hpMax*.49) {
@@ -674,14 +722,14 @@ export class Trek {
       this.say('The road is clear. Light the three waybeacons.')
     } else {
       this.checkpoint = this.snapshot()
-      this.say(this.huntKills === 2 ? 'Level 2 · Seal unlocked' : '+35 XP', 3)
+      this.say(this.huntKills === 2 ? 'Level 2 · '+this.skillName('seal')+' unlocked' : '+35 XP', 3)
     }
   }
 
   private castSkill(skill: Skill, control: Control) {
-    if (this.level < skillLevel[skill] || this.cooldowns[skill] > 0 || this.rolling > 0) return
+    if (!this.unlocked(skill) || this.cooldowns[skill] > 0 || this.rolling > 0) return
 
-    if ((skill === 'heal' || skill === 'seal') && this.gcd > 0) return
+    if (this.usesGlobal(skill) && this.gcd > 0) return
 
     const cost = this.spiritCost(skill)
     if (this.hero.spirit < cost) { this.say('Not enough Spirit · requires '+cost); return }
@@ -704,46 +752,116 @@ export class Trek {
       const healed = Math.min(this.stats.heal, this.stats.health - Math.round(this.hero.hp))
       this.hero.hp = Math.min(this.stats.health, this.hero.hp + healed)
       this.effect('heal', this.hero, healed > 0 ? '+' + healed : undefined, 1.65)
-    } else {
-      const ranged = skill === 'seal'
-      const range = ranged ? this.stats.sealReach : meleeReach
-      const chosen = this.target
-      const aim = chosen ? distance(this.hero, chosen) <= range ? chosen : undefined
-        : this.closest(this.hero, this.enemiesAlive.filter(enemy => distance(this.hero, enemy) <= range))
-      if (aim) {
-        this.hero.yaw = yawTo(this.hero, aim)
-        this.selected = aim.id
+    } else if (skill === 'tactic') {
+      if (this.kit === 'scout') {
+        const aim = this.aim(10)
+        if (!aim || isBoss(aim.kind) || !this.openShot(this.hero,aim)) {
+          this.say('Snare needs a clear shot at a regular enemy within 10 m')
+          return
+        }
+        aim.snared = 3.2
+        this.effect('snare',aim,'Slowed',.4)
+      } else {
+        this.brace = 2.4
+        this.effect('brace',this.hero)
       }
-      if (!ranged) {
+      this.hero.spirit -= cost
+    } else {
+      const aim = this.aim(skill === 'seal' ? this.interruptRange : this.attackRange)
+      if (skill === 'strike') {
         this.beginSwing(aim)
         return
       }
-      if (!aim) {
-        this.say(chosen ? 'Target out of range' : 'No target within Seal range')
+      if (!aim || this.kit === 'scout' && !this.openShot(this.hero,aim)) {
+        this.say(aim ? 'Shot blocked' : 'No target within ' + this.skillName(skill) + ' range')
         return
       }
-      if (this.action?.skill === 'strike' && this.action.age < strikeContact) this.action = undefined
       this.autoAttacking = true
       this.hero.spirit -= cost
-      const cast = aim.intent?.kind
-      const interrupted = cast !== undefined && interruptible(cast)
-      if (interrupted) {
-        aim.intent = undefined
-        aim.stagger = 2.15
-        this.hero.spirit = Math.min(100,this.hero.spirit+this.stats.breakRefund)
-      } else if (!aim.intent) aim.stagger = .56
-      this.damage(aim, (interrupted ? 34 : 24) + this.stats.sealBonus, interrupted ? 'break' : 'seal')
-      if (interrupted) this.say(cast === 'mend' ? 'Healing interrupted' : 'Mistcall interrupted')
+      if (this.kit === 'scout') this.launchArrow(aim,'seal')
+      else this.interrupt(aim)
     }
-    if (skill === 'heal' || skill === 'seal') this.gcd = globalRecharge
+    if (this.usesGlobal(skill)) this.gcd = globalRecharge
     this.cooldowns[skill] = this.recovery(skill)
     this.action = { skill, age: 0 }
+  }
+
+  private aim(range: number) {
+    const chosen = this.target
+    const inRange = (enemy: Enemy) => distance(this.hero,enemy) <= range
+    const target = chosen ? inRange(chosen) ? chosen : undefined : this.closest(this.hero,this.enemiesAlive.filter(inRange))
+    if (target) {
+      this.hero.yaw = yawTo(this.hero,target)
+      this.selected = target.id
+    }
+    return target
+  }
+
+  private interrupt(target: Enemy) {
+    const cast = target.intent?.kind
+    const interrupted = cast !== undefined && interruptible(cast)
+    if (interrupted) {
+      target.intent = undefined
+      target.stagger = 2.15
+      this.hero.spirit = Math.min(100,this.hero.spirit+this.stats.breakRefund)
+    } else if (!target.intent) target.stagger = .56
+    this.damage(target,(interrupted ? 34 : 24)+this.stats.sealBonus,interrupted ? 'break' : 'seal')
+    if (interrupted) this.say(cast === 'mend' ? 'Healing interrupted' : 'Mistcall interrupted')
+  }
+
+  private arrowPoint(point: Point, height: number) {
+    return {x:point.x,z:point.z,y:floor(point.x,point.z)+height}
+  }
+
+  private openShot(from: Point, target: Enemy) {
+    return clearCameraFraction(this.arrowPoint(from,1.42),this.arrowPoint(target,.8),this.obstacles) === 1
+  }
+
+  private launchArrow(target: Enemy, skill: Arrow['skill']) {
+    this.arrows.push({position:this.arrowPoint(this.hero,1.42),target,ttl:.8,skill})
+  }
+
+  private advanceArrows(dt: number) {
+    for(let i=this.arrows.length-1;i>=0;i--) {
+      const shot = this.arrows[i]
+      const {target,position} = shot
+      shot.ttl -= dt
+      if (shot.ttl <= 0 || target.hp <= 0 || !this.enemies.includes(target)) {
+        this.arrows.splice(i,1)
+        continue
+      }
+      const end = this.arrowPoint(target,.8)
+      const length = Math.hypot(end.x-position.x,end.y-position.y,end.z-position.z)
+      const fraction = Math.min(1,dt*28/Math.max(.001,length))
+      const next = {
+        x:position.x+(end.x-position.x)*fraction,
+        y:position.y+(end.y-position.y)*fraction,
+        z:position.z+(end.z-position.z)*fraction,
+      }
+      if(clearCameraFraction(position,next,this.obstacles) < 1) {
+        this.arrows.splice(i,1)
+        this.effect('miss',next,'Blocked',.7)
+      } else if(fraction === 1) {
+        this.arrows.splice(i,1)
+        if(shot.skill === 'seal') this.interrupt(target)
+        else {
+          this.hero.spirit = Math.min(100,this.hero.spirit+strikeSpirit)
+          const splash = this.splashTarget(target)
+          this.damage(target,this.attackDamage,'shot')
+          if (splash && this.enemies.includes(splash)) this.damage(splash,this.stats.cleave,'shot')
+        }
+      } else shot.position = next
+    }
   }
 
   private beginSwing(target?: Enemy) {
     this.reverseStrike = !this.reverseStrike
     this.action = { skill: 'strike', age: 0, target, reverse: this.reverseStrike }
     this.cooldowns.strike = target ? this.recovery('strike') : actionLength.strike
+  }
+
+  private splashTarget(target: Enemy) {
+    return this.stats.cleave > 0 ? this.closest(target,this.enemiesAlive.filter(other=>other!==target && distance(target,other)<=3.6)) : undefined
   }
 
   private advanceAction(dt: number) {
@@ -753,11 +871,15 @@ export class Trek {
     action.age += dt
     if (action.skill === 'strike' && before < strikeContact && action.age >= strikeContact) {
       const enemy = action.target
-      if (enemy && enemy.hp > 0 && distance(this.hero, enemy) <= meleeReach && this.faces(enemy)) {
+      if (this.kit === 'scout') {
+        if (enemy && enemy.hp > 0 && distance(this.hero,enemy) <= this.attackRange && this.faces(enemy) && this.openShot(this.hero,enemy)) {
+          this.launchArrow(enemy,'strike')
+        } else this.effect('miss',this.hero,'No clear shot',1.55)
+      } else if (enemy && enemy.hp > 0 && distance(this.hero, enemy) <= meleeReach && this.faces(enemy)) {
         this.hero.yaw = yawTo(this.hero, enemy)
-        const splash = this.stats.cleave > 0 ? this.closest(enemy,this.enemiesAlive.filter(other=>other!==enemy && distance(enemy,other)<=3.6)) : undefined
+        const splash = this.splashTarget(enemy)
         this.hero.spirit = Math.min(100,this.hero.spirit+strikeSpirit)
-        this.damage(enemy, this.stats.melee, 'strike')
+        this.damage(enemy, this.attackDamage, 'strike')
         if (splash && this.enemies.includes(splash)) this.damage(splash,this.stats.cleave,'strike')
       } else {
         this.effect('miss', this.hero, 'Miss', 1.55)
@@ -772,6 +894,8 @@ export class Trek {
       enemy.release = 0
       return
     }
+    if (enemy.alert) enemy.alert = Math.max(0,enemy.alert-dt)
+    if (enemy.snared) enemy.snared = Math.max(0,enemy.snared-dt)
     enemy.stagger = Math.max(0, enemy.stagger - dt)
     if (enemy.mendReady) enemy.mendReady = Math.max(0,enemy.mendReady-dt)
     enemy.ready = Math.max(0, enemy.ready - dt)
@@ -801,7 +925,9 @@ export class Trek {
           if (restored) this.effect('mend',ally,'+'+restored,1.35,enemy)
         }
       } else if (castContains(enemy, enemy.intent, hero) && hero.invulnerable <= 0) {
-        const damage = Math.round(spec.damage*(1-this.stats.armor))
+        const braced = this.brace > 0 && this.faces(enemy)
+        const damage = Math.round(spec.damage*(1-this.stats.armor)*(braced ? .42 : 1))
+        if (braced) this.effect('brace',hero,'Blocked',1.25)
         hero.hp = Math.max(0, hero.hp - damage)
         hero.invulnerable = .38
         this.effect('hurt', hero, '−' + damage)
@@ -816,10 +942,10 @@ export class Trek {
     }
     const boss = isBoss(enemy.kind)
     const sentry = enemy.kind === 'sentry'
-    if (gap > (boss ? 15 : sentry ? 13 : 9.8)) return
+    if (gap > (enemy.alert ? 17 : boss ? 15 : sentry ? 13 : 9.8)) return
     enemy.yaw = yawTo(enemy, hero)
     if (gap > (boss ? (enemy.followUp ? 2.7 : 4.35) : sentry ? 7.2 : 2.65)) {
-      const speed = boss ? 2.7 : sentry ? 3.15 : 3.55
+      const speed = (boss ? 2.7 : sentry ? 3.15 : 3.55)*(enemy.snared ? .44 : 1)
       this.move(enemy, Math.sin(enemy.yaw) * dt * speed, Math.cos(enemy.yaw) * dt * speed)
     }
     if (enemy.ready > 0) return
@@ -857,6 +983,7 @@ export class Trek {
     hero.spirit = Math.min(100,hero.spirit + (this.stats.spirit + (fighting ? 0 : 5)) * dt)
     hero.invulnerable = Math.max(0, hero.invulnerable - dt)
     this.rolling = Math.max(0, this.rolling - dt)
+    this.brace = Math.max(0,this.brace-dt)
     this.gcd = Math.max(0, this.gcd - dt)
     for (const skill of Object.keys(this.cooldowns) as Skill[]) this.cooldowns[skill] = Math.max(0, this.cooldowns[skill] - dt)
     for (const effect of this.effects) effect.ttl -= dt
@@ -875,6 +1002,7 @@ export class Trek {
       if (!this.action || this.rolling > 0) hero.yaw = Math.atan2(direction.x, direction.z)
       this.move(hero, direction.x * dt * pace, direction.z * dt * pace)
     }
+    this.advanceArrows(dt)
     this.advanceAction(dt)
     if (!this.action && this.cooldowns.strike === 0 && this.autoStatus === 'Auto-attack') this.beginSwing(this.target)
     for (const enemy of this.enemies) this.enemyTick(enemy, dt)

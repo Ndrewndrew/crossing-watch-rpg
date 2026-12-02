@@ -1,11 +1,13 @@
 import './style.css'
+import { version } from '../package.json'
 import { SceneView } from './scene.ts'
 import { loadArtwork } from './artwork.ts'
-import { talentRows } from './talents.ts'
+import { isKit, kits, type Kit } from './combat_kits.ts'
+import { talentPresentation, talentRows } from './talents.ts'
 import { orders, runeNames } from './orders.ts'
 import { Minimap } from './minimap.ts'
 import { telegraphFillOf } from './vendor/telegraph_look_core.ts'
-import { castContains, casts, distance, enemyName, floor, globalRecharge, initialSave, interruptible, isBoss, mira, skillLevel, strikeSpirit, validLog, Trek, type Intent, type Quest, type Skill, type TrekSave } from './world.ts'
+import { castContains, casts, distance, enemyName, floor, globalRecharge, initialSave, bridge, bridgeX, interruptible, isBoss, mira, strikeSpirit, validLog, Trek, type Enemy, type Intent, type Quest, type Skill, type TrekSave } from './world.ts'
 
 function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id)! as T
@@ -25,7 +27,7 @@ const progression: Quest[] = ['meet', 'hunt', 'light', 'warden', 'report', 'pass
 function loadSave(): TrekSave {
   try {
     const value = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<TrekSave> | null
-    if (value?.quest && progression.includes(value.quest) && Array.isArray(value.lit) && value.lit.length === 3 &&
+    if (value?.quest && progression.includes(value.quest) && (value.kit === undefined || isKit(value.kit)) && Array.isArray(value.lit) && value.lit.length === 3 &&
       (value.field === undefined || validLog(value.field)) &&
       (value.hounds === undefined || Array.isArray(value.hounds) && value.hounds.every(id => typeof id === 'string')) &&
       (value.watchKills === undefined || Number.isInteger(value.watchKills) && value.watchKills >= 0 && value.watchKills <= 2) &&
@@ -43,11 +45,12 @@ function store(save: TrekSave) {
   try { localStorage.setItem(storageKey, JSON.stringify(save)) } catch { /* Storage may be disabled. */ }
 }
 
+el('game-version').textContent = 'v'+version
 const startLabel = start.textContent
 start.disabled = true
 start.textContent = 'Loading models…'
 void loadArtwork().then(art => {
-  const view = new SceneView(canvas, art)
+  const view = new SceneView(canvas, art, { amberFord: true })
   start.textContent = startLabel
   start.disabled = false
   boot(view)
@@ -84,13 +87,14 @@ function boot(view: SceneView) {
   const slots = Array.from(controls).map(button => ({
     button,
     skill: button.dataset.skill as Skill,
+    label: button.querySelector<HTMLElement>('.skill-name')!,
     timer: button.querySelector<HTMLElement>('.timer')!,
   }))
   const pressed = new Set<string>()
   const touchMove = { x: 0, z: 0 }
   const keys = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight'])
   const buttons: Record<string, Skill> = {
-    KeyF: 'strike', Digit2: 'seal', Digit3: 'heal', Digit4: 'roll', Space: 'roll',
+    KeyF: 'strike', Digit2: 'seal', Digit3: 'heal', Digit4: 'roll', Digit5: 'tactic', Space: 'roll',
   }
   const formatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 })
   let stickId: number | null = null
@@ -98,6 +102,8 @@ function boot(view: SceneView) {
   let orbitAt = { x: 0, y: 0 }
   let campaign = new Trek(initialSave,view.obstacles)
   let inGame = false
+  let training = false
+  let chooseKit: ((kit: Kit) => void) | undefined
   let dialogType = ''
   let auto = false
   let selection: string | undefined
@@ -158,6 +164,7 @@ function boot(view: SceneView) {
 
   function goHome() {
     inGame = false
+    training = false
     if (dialog.open) dialog.close()
     campaign = new Trek(initialSave,view.obstacles)
     view.reset()
@@ -167,18 +174,32 @@ function boot(view: SceneView) {
     refreshTitle()
   }
 
+  function saveCampaign(save: TrekSave) { if (!training) store(save) }
+
   function bringBack(saved: TrekSave) {
     if (dialog.open) dialog.close()
     inGame = true
     release()
     const resume = saved.quest === 'clear' && saved.watchKills !== undefined ? {...saved,quest:'orders' as const} : saved
     campaign = new Trek(resume.quest === 'dawn' ? initialSave : resume,view.obstacles)
-    store(campaign.checkpoint)
+    if (training) {
+      Object.assign(campaign.hero,{ x:bridgeX+5.9,z:bridge.max+3.7,yaw:Math.PI-.42 })
+      const trainee = (id: string,kind: Enemy['kind'],x: number,z: number,hp: number,hpMax: number): Enemy =>
+        ({ id,kind,x,z,hp,hpMax,yaw:.45,stagger:0,ready:1.6,casts:0,reaction:0,release:0 })
+      const hound = trainee('yard-hound','hound',bridgeX+2.6,bridge.max+2.1,36,64)
+      const caster = trainee('yard-caster','sentry',bridgeX+.7,bridge.max+1.15,78,78)
+      caster.intent = { kind:'mend',allyId:hound.id,time:3.4,yaw:Math.atan2(hound.x-caster.x,hound.z-caster.z) }
+      caster.mendReady = 5
+      campaign.enemies = [hound,caster]
+      campaign.selected = caster.id
+    }
+    saveCampaign(campaign.checkpoint)
     lastSave = campaign.checkpoint
     lastQuest = undefined
     hud.hidden = pause.hidden = false
     title.hidden = true
     view.reset()
+    if (training) view.yaw = .42
     updateHud()
     prepareSound()
     canvas.focus({preventScroll:true})
@@ -188,9 +209,32 @@ function boot(view: SceneView) {
     release()
     dialogType = kind
     dialog.toggleAttribute('data-upgrade', kind === 'upgrade' || kind === 'cipher')
+    dialog.dataset.kit = campaign.kit ?? ''
     dialogContent.innerHTML = markup
     if (!dialog.open) dialog.showModal()
     dialogContent.querySelector<HTMLButtonElement>('button')?.focus()
+  }
+
+  function showKits(callback: (kit: Kit) => void, current?: Kit) {
+    chooseKit = callback
+    openPanel('kit', `
+      <header class="upgrade-heading"><h2 id="dialog-title">Choose your weapon</h2></header>
+      <div class="kit-cards">${Object.entries(kits).map(([kit, info])=>`
+        <button type="button" class="upgrade-card kit-card" data-kit="${kit}">
+          <span class="kit-art" aria-hidden="true"></span>
+          <strong>${info.name}</strong><span>${info.weapon} · ${info.range.toFixed(info.range < 4 ? 1 : 0)} m
+          ${kit === current ? ' · Equipped' : ''}</span><span>${info.blurb}</span>
+        </button>`).join('')}</div>
+      <div class="dialog-actions"><button type="button" class="quiet" data-command="close">Back</button></div>`)
+  }
+
+  function startYard(kit: Kit) {
+    training = true
+    bringBack({ ...initialSave,kit,quest:'warden',lit:[true,true,true],huntKills:3 })
+  }
+
+  function restartYard() {
+    showKits(startYard,campaign.kit)
   }
 
   let pendingTalent = ''
@@ -203,7 +247,7 @@ function boot(view: SceneView) {
         <span>Level ${campaign.talents.length + 2}</span>
         <h2 id="dialog-title">Choose an upgrade</h2>
       </header>
-      <div class="upgrade-cards">${cards.map((talent,i)=>`
+      <div class="upgrade-cards">${cards.map(card=>talentPresentation(card,campaign.kit)).map((talent,i)=>`
         <button class="upgrade-card" aria-pressed="false" data-talent="${talent.id}" data-icon="${talent.icon}">
           <span class="upgrade-art" aria-hidden="true"></span><kbd aria-hidden="true">${i+1}</kbd>
           <strong>${talent.name}</strong><span>${talent.text}</span>
@@ -223,7 +267,7 @@ function boot(view: SceneView) {
   function applyUpgrade(id: string) {
     if (dialogType !== 'upgrade' || !campaign.chooseTalent(id)) return
     lastSave = campaign.checkpoint
-    store(lastSave)
+    saveCampaign(lastSave)
     updateHud()
     playSound(396,660,.23)
     if (campaign.upgrade) pickUpgrade()
@@ -239,10 +283,11 @@ function boot(view: SceneView) {
         <dt><kbd>E</kbd></dt><dd>Speak or light a beacon</dd>
         <dt><kbd>Tab</kbd> <kbd>LMB</kbd></dt><dd>Select a target</dd>
         <dt><kbd>1</kbd></dt><dd>Toggle auto-attack</dd>
-        <dt><kbd>F</kbd></dt><dd>Strike once. Each hit restores ${strikeSpirit} Spirit, including hits from auto-attack</dd>
-        ${campaign.level >= skillLevel.seal ? '<dt><kbd>2</kbd></dt><dd>Seal costs ' + campaign.spiritCost('seal') + ' Spirit and interrupts Mistcall or an enemy heal</dd>' : ''}
+        <dt><kbd>F</kbd></dt><dd>Attack once. Each hit restores ${strikeSpirit} Spirit, including hits from auto-attack</dd>
+        ${campaign.unlocked('seal') ? '<dt><kbd>2</kbd></dt><dd>' + campaign.skillName('seal') + ' costs ' + campaign.spiritCost('seal') + ' Spirit and interrupts Mistcall or an enemy heal</dd>' : ''}
         <dt><kbd>3</kbd></dt><dd>Heal costs ${campaign.stats.healCost} Spirit</dd>
         <dt><kbd>4</kbd> <kbd>Space</kbd></dt><dd>Roll to briefly evade damage</dd>
+        ${campaign.kit ? '<dt><kbd>5</kbd></dt><dd>'+campaign.skillName('tactic')+' · '+(campaign.kit==='scout' ? 'Slow a regular enemy for 3.2 s' : 'Reduce frontal damage for 2.4 s')+'</dd>' : ''}
       </dl>
       <p>Use the joystick to move. Tap an enemy to target it. Drag the scene to orbit.</p>
       <div class="dialog-actions"><button class="primary" data-command="close">Got it</button></div>`)
@@ -260,16 +305,25 @@ function boot(view: SceneView) {
   }
 
   function showPause() {
-    const learned = campaign.talents.map((id,i)=>talentRows[i].find(card=>card.id===id)!.name)
+    const learned = campaign.talents.map((id,i)=>talentPresentation(talentRows[i].find(card=>card.id===id)!,campaign.kit).name)
     openPanel('pause', `
       <h2 id="dialog-title">Pause</h2><p>${campaign.fieldTitle}</p>
       ${learned.length ? '<p class="learned"><strong>Upgrades</strong> · '+learned.join(', ')+'</p>' : ''}
       <div class="dialog-actions"><button class="primary" data-command="close">Resume</button>
       <button class="quiet" data-command="help">Controls</button>
+      ${training || campaign.canEquip ? '<button class="quiet" data-command="equip">'+(training?'Restart training':'Change weapon')+'</button>' : ''}
       <button class="text-button" data-command="home">Main menu</button></div>`)
   }
 
   function end() {
+    if (training) {
+      inGame = false
+      openPanel('end',`
+        <h2 id="dialog-title">${campaign.fallen ? 'Training ended' : 'Yard cleared'}</h2>
+        <div class="dialog-actions"><button class="primary" data-command="equip">Train again</button>
+        <button class="text-button" data-command="home">Main menu</button></div>`)
+      return
+    }
     const fallen = campaign.fallen
     const interlude = !fallen && campaign.quest === 'clear'
     const seconds = Math.floor(campaign.seconds)
@@ -291,15 +345,26 @@ function boot(view: SceneView) {
       const matched = campaign.enterRune(rune)
       playSound(matched ? 392 : 182, matched ? 554 : 120)
       if (campaign.cipherOpen) showCipher(!matched)
-      else { store(campaign.checkpoint); dialog.close(); updateHud() }
+      else { saveCampaign(campaign.checkpoint); dialog.close(); updateHud() }
       return
     }
+    const kit = event.target.closest<HTMLButtonElement>('[data-kit]')?.dataset.kit
+    if (isKit(kit) && dialogType === 'kit') { chooseKit?.(kit); return }
     const option = event.target.closest<HTMLButtonElement>('[data-talent]')?.dataset.talent
     if (option) { previewTalent(option); return }
     const command = event.target.closest<HTMLButtonElement>('[data-command]')?.dataset.command
     if (command === 'accept' && pendingTalent) applyUpgrade(pendingTalent)
     if (command === 'close') dialog.close()
     if (command === 'help') help()
+    if (command === 'equip') {
+      if (training) restartYard()
+      else if (campaign.canEquip) showKits(kit=>{
+        if (!campaign.equip(kit)) return
+        saveCampaign(campaign.checkpoint)
+        dialog.close()
+        updateHud()
+      },campaign.kit)
+    }
     if (command === 'home') goHome()
     if (command === 'orders') bringBack(campaign.checkpoint)
     if (command === 'retry') bringBack(campaign.checkpoint)
@@ -323,7 +388,15 @@ function boot(view: SceneView) {
   el('title-help').addEventListener('click', help)
   el('help').addEventListener('click', help)
   pause.addEventListener('click', showPause)
-  start.addEventListener('click', () => bringBack(loadSave()))
+  start.addEventListener('click', () => {
+    const saved = loadSave()
+    if ((saved.quest === 'meet' && !saved.kit) || saved.quest === 'dawn') {
+      showKits(kit=>bringBack({ ...initialSave,kit }))
+    } else bringBack(saved)
+  })
+  const practice = el<HTMLButtonElement>('practice')
+  practice.disabled = false
+  practice.addEventListener('click',restartYard)
   sound.addEventListener('click', event => {
     silent = !silent
     sound.setAttribute('aria-pressed', String(!silent))
@@ -426,15 +499,19 @@ function boot(view: SceneView) {
 
   function updateHud() {
     const h = campaign.hero
-    if (lastQuest !== campaign.fieldTitle) {
-      const name=campaign.fieldTitle
+    const fieldTitle = training ? 'Training at the ford' : campaign.fieldTitle
+    const nameLabel = campaign.loadout?.name ?? 'Ranger'
+    el('kit-name').textContent = nameLabel
+    hud.dataset.kit = campaign.kit ?? ''
+    if (lastQuest !== fieldTitle) {
+      const name=fieldTitle
       questTitle.textContent=name
-      count.textContent=campaign.quest==='orders' ? campaign.order.title+' · '+(campaign.field.job+1)+' / '+campaign.order.jobs.length : 'Chapter '+campaign.chapter+' / '+(2+orders.length)
+      count.textContent=training ? 'Training' : campaign.quest==='orders' ? campaign.order.title+' · '+(campaign.field.job+1)+' / '+campaign.order.jobs.length : 'Chapter '+campaign.chapter+' / '+(2+orders.length)
       el('announce').textContent=name
       lastQuest=name
     }
     el('zone').textContent = campaign.zone
-    const detail=campaign.hint
+    const detail=training ? 'Interrupt the caster, then try your technique against the hound. Pause to replay with another weapon.' : campaign.hint
     description.textContent=touch.matches?detail.replace('press E','tap Interact'):detail
     el('level').textContent=String(campaign.level)
     xp.textContent=campaign.xp+(campaign.nextXp ? ' / '+campaign.nextXp : '')+' XP'
@@ -480,20 +557,25 @@ function boot(view: SceneView) {
       castName.textContent = spec.label
       castTime.textContent = formatter.format(Math.ceil(cast.time * 10) / 10) + ' s'
       meter(castProgress, telegraphFillOf(cast.time, spec.seconds))
-      const canSeal = !campaign.cooldowns.seal && !campaign.gcd && h.spirit >= campaign.spiritCost('seal') && distance(h,caster) <= campaign.stats.sealReach
-      if (interruptible(cast.kind) && canSeal && caster === (campaign.target ?? campaign.enemiesAlive.slice().sort((a,b)=>distance(h,a)-distance(h,b))[0])) {
-        castResponse.textContent = touch.matches ? 'Interrupt with Seal' : 'Interrupt with Seal · 2'
+      const canSeal = interruptible(cast.kind) && campaign.canInterrupt(caster)
+      if (canSeal && caster === (campaign.target ?? campaign.enemiesAlive.slice().sort((a,b)=>distance(h,a)-distance(h,b))[0])) {
+        castResponse.textContent = 'Interrupt with '+campaign.skillName('seal')+(touch.matches?'':' · 2')
+      } else if (interruptible(cast.kind) && campaign.kit === 'guardian' && distance(h,caster)>campaign.interruptRange) {
+        castResponse.textContent = 'Move in for Shield Bash'
       } else if (cast.kind === 'mend') castResponse.textContent = 'Attack the caster'
       else if (cast.kind === 'mist' || cast.kind === 'jab') castResponse.textContent = 'Leave the circle'
       else castResponse.textContent = cast.kind === 'arc' ? 'Step out of the arc' : 'Sidestep the line'
     }
     minimap.draw(campaign, goal)
-    for (const {button,skill,timer} of slots) {
-      const learned = campaign.level >= skillLevel[skill]
+    for (const {button,skill,label,timer} of slots) {
+      const learned = campaign.unlocked(skill)
       button.hidden = !learned
       if (!learned) continue
       const time = campaign.cooldowns[skill]
-      const shared = skill === 'seal' || skill === 'heal' ? campaign.gcd : 0
+      const shared = campaign.usesGlobal(skill) ? campaign.gcd : 0
+      const skillName = campaign.skillName(skill)
+      label.textContent = skillName
+      button.setAttribute('aria-label',skill === 'strike' ? 'Auto-attack · '+skillName : skillName)
       const cost = campaign.spiritCost(skill)
       const short = h.spirit < cost
       const price = button.querySelector<HTMLElement>('.cost')
@@ -502,11 +584,11 @@ function boot(view: SceneView) {
         button.setAttribute('aria-description', cost + ' Spirit' + (short ? '. Not enough Spirit.' : ''))
       }
       button.classList.toggle('low-spirit',short)
-      if (cost) button.title = (skill === 'seal' ? 'Seal' : 'Heal') + ' · ' + cost + ' Spirit' + (short ? '. Land a staff hit to regain Spirit.' : '')
+      if (cost) button.title = skillName + ' · ' + cost + ' Spirit' + (short ? '. Land a weapon hit to regain Spirit.' : '')
       const personal = time > 0
       button.classList.toggle('recharging', personal || shared > 0)
       button.classList.toggle('global-cooldown', !personal && shared > 0)
-      button.classList.toggle('out-of-range', skill === 'seal' && !!campaign.target && distance(h,campaign.target) > campaign.stats.sealReach)
+      button.classList.toggle('out-of-range', skill === 'seal' && !!campaign.target && distance(h,campaign.target) > campaign.interruptRange)
       if (skill === 'strike') button.setAttribute('aria-pressed', String(campaign.autoAttacking))
       timer.hidden = !personal && !short
       timer.textContent = personal ? formatter.format(Math.ceil(time * 10) / 10) : short ? 'Low Spirit' : ''
@@ -572,6 +654,7 @@ function boot(view: SceneView) {
   const cue = {
     strike: [150,68,.13], seal: [378,642,.23], light: [335,525,.37],
     mend: [247,494,.24], heal: [281,540,.26], hurt: [93,44,.17], miss: [136,78,.10],
+    shot: [690,350,.1], brace: [210,318,.15], snare: [174,222,.22],
     break: [760,220,.29], roll: [126,71,.16],
   }
   refreshTitle()
@@ -592,7 +675,7 @@ function boot(view: SceneView) {
       interact=cycle=auto=false
       if(lastSave!==campaign.checkpoint){
         lastSave=campaign.checkpoint
-        store(lastSave)
+        saveCampaign(lastSave)
       }
       for(const e of campaign.effects){
         if(heard.has(e))continue
@@ -607,9 +690,9 @@ function boot(view: SceneView) {
         else playSound(182, 139, .13)
       }
       if(now>=nextHudAt){updateHud();nextHudAt=now+63}
-      if(campaign.fallen||campaign.quest==='clear'||campaign.quest==='dawn')end()
+      if(campaign.fallen||campaign.quest==='clear'||campaign.quest==='dawn'||training&&!campaign.enemiesAlive.length)end()
       else if(campaign.cipherOpen) showCipher()
-      else if(campaign.upgrade) pickUpgrade()
+      else if(!training && campaign.upgrade) pickUpgrade()
     }
     if(!document.hidden){
       view.draw(campaign,dialog.open?0:dt,!title.hidden)

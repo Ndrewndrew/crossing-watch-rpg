@@ -22,3 +22,7 @@ https://github.com/trebeljahr/quaternius-showcase/tree/0128ca510d653bb04d6d1e488
 
 Camera, terrain, foliage, shadows and combat rendering include code by Levy Street (MIT).
 License notice — LICENSE-LEVY-STREET.txt
+
+Amber Ford landing, bell, foliage, armor accents, sword, shield, bow, and quiver
+are original Crossing Watch meshes. The character gear is mounted on the existing
+Quaternius rig. Equipped kit icons are from a generated Crossing Watch concept atlas.

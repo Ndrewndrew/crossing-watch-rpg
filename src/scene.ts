@@ -1,7 +1,10 @@
 import * as T from 'three'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { orders, posts } from './orders.ts'
+import { mountCasterStaff, mountEquipment } from './equipment.ts'
+import { amberBanks } from './amber_banks.ts'
 import { GroundWarning } from './telegraph.ts'
-import { CombatEffects, StaffTrail } from './combat_fx.ts'
+import { ArrowEffects, CombatEffects, StaffTrail } from './combat_fx.ts'
 import { telegraphFillOf } from './vendor/telegraph_look_core.ts'
 import { fbm2, hash2 } from './vendor/terrain_noise.ts'
 import { Actor, FoliageWind, obstacleProfile, placeModels, type Artwork, type Model, type Placement } from './artwork.ts'
@@ -34,6 +37,8 @@ const thinRing = new T.RingGeometry(.91, 1, 48)
 const plane = new T.PlaneGeometry(1, 1)
 const oct = new T.OctahedronGeometry(.55)
 const mendThread = new T.CylinderGeometry(.024,.024,1,6)
+const snareGlow = new T.MeshBasicMaterial({color:0x90b86c,transparent:true,opacity:.76,depthWrite:false})
+const braceGlow = new T.MeshBasicMaterial({color:0xf3cb83,transparent:true,opacity:.7,depthWrite:false,side:T.DoubleSide})
 const mendGlow = new T.MeshBasicMaterial({color:0xe7a7ff})
 const up = new T.Vector3(0,1,0)
 const staffGlow = new T.MeshBasicMaterial({ color: 0xbbffe3 })
@@ -89,8 +94,9 @@ const tunic = new T.CylinderGeometry(.5,.57,1,11)
 const beltShape = new T.CylinderGeometry(.5,.52,1,14)
 
 function outfit(actor: Actor, wearer: 'hero' | 'mira' | 'sentry') {
-  const cloth = wearer === 'hero' ? navy : russet
-  const metal = wearer === 'hero' ? steel : bronze
+  const cloth = wearer === 'hero' ? navy.clone() : russet
+  const metal = wearer === 'hero' ? steel.clone() : bronze
+  if (wearer === 'hero') { cloth.name = 'cloth'; metal.name = 'metal' }
   const mounted = (bone: string) => {
     const root = new T.Group()
     actor.root.add(root)
@@ -167,7 +173,7 @@ const ashArmor = mat(0x81634a)
 const ashPine = mat(0x464b42)
 const pathX = roadX
 
-function terrain(scene: T.Scene) {
+function terrain(scene: T.Scene, amberFord: boolean) {
   const { width, depth, columns, rows, centerZ } = terrainGrid
   const geo = new T.PlaneGeometry(width, depth, columns, rows)
   geo.rotateX(-Math.PI / 2)
@@ -175,11 +181,11 @@ function terrain(scene: T.Scene) {
   const pos = geo.getAttribute('position')
   const colors = []
   const mixes = []
-  const grass = new T.Color('#827e44')
-  const shade = new T.Color('#405437')
-  const dry = new T.Color('#a89b61')
-  const dirt = new T.Color('#75543e')
-  const sand = new T.Color('#c3ac7b')
+  const grass = new T.Color(amberFord ? '#81883f' : '#827e44')
+  const shade = new T.Color(amberFord ? '#495c2c' : '#405437')
+  const dry = new T.Color(amberFord ? '#bdac59' : '#a89b61')
+  const dirt = new T.Color(amberFord ? '#b88450' : '#75543e')
+  const sand = new T.Color(amberFord ? '#dbcda1' : '#c3ac7b')
   const ash = new T.Color('#665d51')
   const scree = new T.Color('#878a88')
   const color = new T.Color()
@@ -246,15 +252,25 @@ function terrain(scene: T.Scene) {
   for (let i = 0; i < a.count; i++) a.setXYZ(i, a.getX(i), -.26, river(a.getX(i)) + a.getZ(i) * 9.55)
   channel.computeVertexNormals()
   const water = new T.ShaderMaterial({
-    uniforms: { time: { value: 0 } },
-    vertexShader: 'varying vec2 w; varying float fogDepth; void main(){ w=position.xz; vec4 p=modelViewMatrix*vec4(position,1.0); fogDepth=-p.z; gl_Position=projectionMatrix*p; }',
+    uniforms: { time: { value: 0 }, amberFord: { value: amberFord } },
+    vertexShader: 'varying vec2 w; varying float fogDepth, bankDistance; void main(){ w=position.xz; bankDistance=abs(uv.y-.5)*9.55; vec4 p=modelViewMatrix*vec4(position,1.0); fogDepth=-p.z; gl_Position=projectionMatrix*p; }',
     fragmentShader: `
-      varying vec2 w; varying float fogDepth; uniform float time;
+      varying vec2 w; varying float fogDepth, bankDistance; uniform float time; uniform bool amberFord;
       void main(){
         float f=pow(max(0.,sin(w.y*13.+sin(w.x*1.75+time)*1.6+time*2.)),11.);
         float s=.5+.5*sin(w.x*.22+w.y*1.9-time*.45);
         vec3 color=mix(vec3(.048,.18,.21),vec3(.23,.39,.37),s*.48)+vec3(.21,.29,.22)*f*.44;
         color=mix(color,vec3(.34,.41,.39),smoothstep(21.,75.,fogDepth));
+        if (amberFord) {
+          float shallows=smoothstep(1.35,3.8,bankDistance);
+          float ripples=pow(.5+.5*sin(w.y*12.+sin(w.x*1.7-time)*1.4-w.x*.67-time*1.5),12.);
+          float breaks=smoothstep(.12,.85,.5+.5*sin(w.x*2.35+w.y*3.55+time*.8));
+          color=mix(vec3(.026,.19,.19),vec3(.16,.42,.33),shallows*.78+s*.14);
+          float wake=.021*pow(.5+.5*sin(w.y*21.+sin(w.x*2.7)*1.8+w.x*.62+time*1.35),12.);
+          float rim=smoothstep(3.55,4.5,bankDistance);
+          color+=vec3(.26,.43,.39)*(ripples*breaks*.13+f*.029+wake*rim);
+          color=mix(color,vec3(.49,.69,.74),smoothstep(28.,100.,fogDepth));
+        }
         gl_FragColor=vec4(color,1.);
         #include <colorspace_fragment>
       }
@@ -264,17 +280,19 @@ function terrain(scene: T.Scene) {
   return water
 }
 
-function panorama(scene: T.Scene) {
+function panorama(scene: T.Scene, amberFord: boolean) {
   const sky = new T.Mesh(new T.SphereGeometry(112, 26, 16), new T.ShaderMaterial({
     side: T.BackSide,
     depthWrite: false,
+    uniforms: { amberFord: { value: amberFord } },
     vertexShader: 'varying vec3 ray; void main(){ray=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
     fragmentShader: `
-      varying vec3 ray;
+      varying vec3 ray; uniform bool amberFord;
       void main(){
         vec3 d=normalize(ray);
         float h=smoothstep(-.1,.65,d.y);
         vec3 col=mix(vec3(.66,.71,.62),vec3(.20,.42,.57),h);
+        if (amberFord) col=mix(vec3(.64,.78,.85),vec3(.095,.35,.64),h);
         float sun=max(0.,dot(d,normalize(vec3(-.56,.24,-.78))));
         col += vec3(.5,.23,.084)*pow(sun,15.)+vec3(.48,.31,.14)*smoothstep(.9983,.9993,sun);
         float clouds=pow(max(0.,sin(d.x*14.+sin(d.z*15.)*.9+d.y*46.)*sin(d.x*7.1+d.z*21.)),4.)*smoothstep(.035,.19,d.y)*(1.-smoothstep(.22,.42,d.y));
@@ -374,7 +392,31 @@ function cover(scene: T.Scene, obstacles: CameraObstacle[], art: Artwork, wind: 
   }
 }
 
-function stonework(scene: T.Scene, obstacles: CameraObstacle[]) {
+function bridgeWood(color: number) {
+  const wood = mat(color)
+  wood.onBeforeCompile = shader => {
+    shader.vertexShader = 'varying vec3 woodPosition;\n'+shader.vertexShader
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nwoodPosition = position;')
+    shader.fragmentShader = 'varying vec3 woodPosition;\n'+shader.fragmentShader
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',`
+      #include <color_fragment>
+      vec3 p = woodPosition;
+      float grain = cos(130.*(p.z+.4*p.y)+sin(p.x*7.+p.y*4.)*2.7+sin(p.x*22.+p.z*24.)*.57);
+      float streak = pow(.5+.5*grain,5.);
+      float knot = sin(length((p.xz-vec2(.18,.13))*vec2(16.,33.))*4.+p.y*10.);
+      diffuseColor.rgb *= .93 + .14*streak + .04*knot;
+    `)
+  }
+  return wood
+}
+
+function stonework(scene: T.Scene, obstacles: CameraObstacle[], amberFord: boolean) {
+  const ashlar = amberFord ? mat(0xb7ae95) : grey
+  const footing = amberFord ? mat(0x887f68) : shale
+  const beam = amberFord ? bridgeWood(0x805638) : bark
+  const plank = amberFord ? bridgeWood(0xb07c49) : leather
+  const boardGeometry = amberFord ? new RoundedBoxGeometry(1,1,1,1,.045) : box
   const gateway = new T.Group()
   const z = bridge.min - .7
   const x = bridgeX
@@ -382,14 +424,14 @@ function stonework(scene: T.Scene, obstacles: CameraObstacle[]) {
   gateway.position.set(x,y,z)
   for (const side of [-1, 1]) {
     obstacles.push({x:x+side*3, z, base:y, top:y+3.8, radius:.92})
-    piece(gateway, stone, shale, [1.9,1.9,1.8], [side*3.08,.5,0])
-    piece(gateway, taper, grey, [1.2,3.06,1.2], [side*2.95,1.66,0])
-    piece(gateway, stone, grey, [1.5,1.1,1.45], [side*2.93,3.26,0])
+    piece(gateway, stone, footing, [1.9,1.9,1.8], [side*3.08,.5,0])
+    piece(gateway, taper, ashlar, [1.2,3.06,1.2], [side*2.95,1.66,0])
+    piece(gateway, stone, ashlar, [1.5,1.1,1.45], [side*2.93,3.26,0])
     piece(gateway, oct, ember, [.24,.46,.24], [side*2.87,2.96,.69])
   }
   for (let i = 0; i < 12; i++) {
     const u = Math.PI * i / 11
-    const key = piece(gateway, stone, i % 3 ? grey : shale,
+    const key = piece(gateway, stone, i % 3 ? ashlar : footing,
       [1.06,1.25,1.32], [Math.cos(u)*2.86,3.1+Math.sin(u)*2.44,0])
     obstacles.push({x:x+key.position.x,z,base:y+key.position.y-.7,top:y+key.position.y+.7,radius:.71})
     key.rotation.z = u
@@ -403,17 +445,17 @@ function stonework(scene: T.Scene, obstacles: CameraObstacle[]) {
   for (let i = 0; i < count; i++) {
     const z = bridge.min + (i + .5) * gap
     const h = bridgeHeight(z)
-    const board = piece(deck, box, i % 3 === 0 ? bark : leather,
+    const board = piece(deck, boardGeometry, i % 3 === 0 ? beam : plank,
       [bridge.halfWidth * 2,.16,gap - .014],[bridgeX,h-.081,z])
     board.rotation.x = -Math.atan2(bridgeHeight(z+.1)-bridgeHeight(z-.1),.2)
     if (i % postInterval !== 0 && i !== count - 1) continue
     const next = bridge.min + (Math.min(i + postInterval,count - 1) + .5) * gap
     for (const side of [-1,1]) {
       const x = bridgeX + side * 2.03
-      piece(deck,taper,bark,[.19,1.04,.19],[x,h+.44,z])
+      piece(deck,taper,beam,[.19,1.04,.19],[x,h+.44,z])
       piece(deck,sphere,gold,[.2,.135,.2],[x,h+.95,z])
       obstacles.push({x,z,base:h,top:h+1,radius:.18})
-      if (next > z) branch(deck,bark,[x,h+.77,z],[x,bridgeHeight(next)+.77,next],.122)
+      if (next > z) branch(deck,beam,[x,h+.77,z],[x,bridgeHeight(next)+.77,next],.122)
     }
   }
   for (const side of [-1,1]) {
@@ -421,22 +463,57 @@ function stonework(scene: T.Scene, obstacles: CameraObstacle[]) {
     for (let i=0; i<6; i++) {
       const z = bridge.min+i*span/6
       const next = z+span/6
-      branch(deck,bark,[x,bridgeHeight(z)-.22,z],[x,bridgeHeight(next)-.22,next],.48)
+      branch(deck,beam,[x,bridgeHeight(z)-.22,z],[x,bridgeHeight(next)-.22,next],.48)
     }
   }
   for (const z of [bridge.min+.67,bridge.max-.67]) {
-    piece(deck,masonry,shale,[4.82,1.33,1.64],[bridgeX,bridgeHeight(z)-.72,z])
-    piece(deck,box,grey,[4.59,.18,1.49],[bridgeX,bridgeHeight(z)-.22,z])
+    piece(deck,masonry,footing,[4.82,1.33,1.64],[bridgeX,bridgeHeight(z)-.72,z])
+    piece(deck,box,ashlar,[4.59,.18,1.49],[bridgeX,bridgeHeight(z)-.22,z])
   }
   for (const z of [bridge.min+4.1,bridge.max-4.1]) {
     const h = bridgeHeight(z)
     for (const side of [-1,1]) {
       const x = bridgeX + side*1.61
-      piece(deck,masonry,grey,[.86,.52,.84],[x,-.69,z])
-      piece(deck,box,bark,[.33,h+.67,.36],[x,(h-.95)/2,z])
-      branch(deck,bark,[x,h-.66,z],[bridgeX+side*.82,h-.21,z],.22)
+      piece(deck,masonry,ashlar,[.86,.52,.84],[x,-.69,z])
+      piece(deck,box,beam,[.33,h+.67,.36],[x,(h-.95)/2,z])
+      branch(deck,beam,[x,h-.66,z],[bridgeX+side*.82,h-.21,z],.22)
     }
-    piece(deck,box,leather,[4.23,.26,.52],[bridgeX,h-.29,z])
+    piece(deck,box,plank,[4.23,.26,.52],[bridgeX,h-.29,z])
+  }
+  if (amberFord) {
+    for(const side of [-1,1]) {
+      const railX=bridgeX+side*2.03
+      for(const i of [1,3,5]) {
+        const a=bridge.min+(i-.04)*span/6,b=bridge.min+(i+.72)*span/6
+        branch(deck,beam,[railX,bridgeHeight(a)+.11,a],[railX,bridgeHeight(b)+.73,b],.087)
+      }
+    }
+    // Tall ferry bell and pennant mark the landing before the bridge comes into view.
+    const marker = new T.Group()
+    const z = bridge.max+2.35, x = bridgeX-2.93
+    const y = floor(x,z)
+    marker.position.set(x,y,z)
+    const bell = new T.LatheGeometry([
+      new T.Vector2(.03,.31),new T.Vector2(.17,.28),new T.Vector2(.19,.13),new T.Vector2(.255,.02),
+      new T.Vector2(.26,0),new T.Vector2(.225,0),new T.Vector2(.16,.18),new T.Vector2(.03,.24),
+    ],16)
+    piece(marker,masonry,footing,[.75,.65,.75],[0,.09,0])
+    piece(marker,box,beam,[.2,3.55,.2],[0,1.76,0])
+    piece(marker,box,plank,[1.34,.19,.205],[.42,3.42,0])
+    branch(marker,beam,[.02,2.77,0],[.73,3.38,0],.25)
+    piece(marker,bell,gold,[1,1,1],[.89,2.905,0])
+    piece(marker,sphere,bronze,[.1,.12,.1],[.89,2.875,0])
+    branch(marker,bronze,[.89,3.2,0],[.89,3.37,0],.085)
+    branch(marker,leather,[.89,2.88,0],[.89,2.11,0],.043)
+    const flag = new T.Shape([
+      new T.Vector2(-.21,0),new T.Vector2(.21,0),new T.Vector2(.21,-1.23),
+      new T.Vector2(0,-1.04),new T.Vector2(-.21,-1.23),
+    ])
+    const fabric = new T.MeshStandardMaterial({color:0x874838,roughness:.92,side:T.DoubleSide})
+    piece(marker,new T.ShapeGeometry(flag),fabric,[1,1,1],[-.15,3.19,.137])
+    piece(marker,oct,gold,[.12,.2,.025],[-.15,2.66,.155])
+    scene.add(marker)
+    obstacles.push({x,z,base:y,top:y+3.55,radius:.23})
   }
   scene.add(deck)
   for (const side of [-1,1]) {
@@ -454,7 +531,7 @@ function stonework(scene: T.Scene, obstacles: CameraObstacle[]) {
     const h = 1.0 + seed(i, 54) * 2.25
     const y = floor(x,z)
     obstacles.push({x, z, base:y, top:y+h*.92, radius:.78})
-    const ruin = piece(scene, stone, i%3 ? grey : shale, [1.28,h,1.3], [x,y+h*.38,z])
+    const ruin = piece(scene, stone, i%3 ? ashlar : footing, [1.28,h,1.3], [x,y+h*.38,z])
     ruin.rotation.set(.15 * Math.sin(i), i*.37, -.2*Math.cos(i))
   }
 }
@@ -506,7 +583,7 @@ function defenseRing(scene: T.Scene, site: Point, radius = 13, color = 0xbbf6d3)
   return ring
 }
 
-type Bot = { actor: Actor; tether?: T.Mesh; target: T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>; warning: GroundWarning; x: number; z: number }
+type Bot = { actor: Actor; snare: T.Mesh; tether?: T.Mesh; target: T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>; warning: GroundWarning; x: number; z: number }
 export class SceneView {
   readonly scene = new T.Scene()
   readonly camera = new T.PerspectiveCamera(55,1,.1,150)
@@ -524,6 +601,11 @@ export class SceneView {
   private keeper: Actor
   private readonly staff = makeStaff()
   private readonly cloak: T.Group
+  private readonly equipment: ReturnType<typeof mountEquipment>
+  private readonly braceRing: T.Mesh
+  private readonly arrows = new ArrowEffects(this.scene)
+  private readonly outfitTints: { material: T.MeshStandardMaterial; name: 'cloth' | 'metal' }[] = []
+  private outfitKit?: Trek['kit']
   private readonly castArms: T.Object3D[]
   private readonly castBase = [new T.Quaternion(),new T.Quaternion()]
   private castPose = false
@@ -532,8 +614,8 @@ export class SceneView {
   private readonly sunOffset = new T.Vector3(-14, 21, 9)
   private readonly shadowAnchor = new T.Vector3()
   private readonly shadowFocus = new T.Vector3()
-  private sky = panorama(this.scene)
-  private water = terrain(this.scene)
+  private readonly sky: ReturnType<typeof panorama>
+  private readonly water: ReturnType<typeof terrain>
   private fires = beacons.map(p => brazier(this.scene,p))
   private anchors = anchorSites.map(p => brazier(this.scene,p))
   private defenseRings = [...beacons,...anchorSites].map(p=>defenseRing(this.scene,p))
@@ -558,10 +640,24 @@ export class SceneView {
   private staffTip = new T.Vector3()
   private lastHero?: { x: number; z: number }
 
-  constructor(readonly canvas: HTMLCanvasElement, private readonly artwork: Artwork) {
+  constructor(readonly canvas: HTMLCanvasElement, private readonly artwork: Artwork, { amberFord = false } = {}) {
+    this.sky = panorama(this.scene, amberFord)
+    this.water = terrain(this.scene, amberFord)
+    if (amberFord) {
+      this.sun.color.setHex(0xffe6be)
+      this.sun.intensity = 3.35
+      this.sunOffset.set(-16, 11, 6)
+    }
     this.hero = new Actor(artwork.KnightCharacter, 1.94, 0, { Armor: 0x869eac, Boots: 0x735644 })
     this.keeper = new Actor(artwork.KnightCharacter, 1.94, 0, { Armor: 0x786061, Boots: 0x6d5140 })
     this.cloak = outfit(this.hero,'hero')
+    this.hero.root.traverse(object=>{
+      if (!(object instanceof T.Mesh) || !(object.material instanceof T.MeshStandardMaterial)) return
+      const { name } = object.material
+      if ((name === 'cloth' || name === 'metal') && !this.outfitTints.some(tint=>tint.material===object.material)) {
+        this.outfitTints.push({material:object.material,name})
+      }
+    })
     outfit(this.keeper,'mira')
     this.scout = new Actor(artwork.KnightCharacter,1.78,0,{Armor:0x567858,Boots:0x4c372c})
     this.scene.add(this.scout.root,this.relic,this.runeStone)
@@ -582,6 +678,10 @@ export class SceneView {
     this.staff.position.set(-.007,.067,-.045).divideScalar(unit)
     this.staff.quaternion.setFromUnitVectors(new T.Vector3(0,1,0), new T.Vector3(-.974,.198,.11).normalize())
     this.hero.animate('Idle_swordRight',.13)
+    this.equipment = mountEquipment(this.hero,this.staff)
+    this.braceRing = piece(this.hero.root,new T.RingGeometry(.87,1,24,1,Math.PI*.16,Math.PI*.68),
+      braceGlow,[.88,.75,1],[0,1.03,.78])
+    this.braceRing.rotation.z = Math.PI
     this.castArms = ['UpperArmR','UpperArmL'].map(name => this.hero.model.getObjectByName(name)!)
     this.renderer = new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})
     this.renderer.setPixelRatio(Math.min(devicePixelRatio,1.55))
@@ -590,7 +690,7 @@ export class SceneView {
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = T.PCFShadowMap
     this.renderer.shadowMap.autoUpdate = true
-    this.scene.fog = new T.Fog(0xbcc8bb, 25, 107)
+    this.scene.fog = amberFord ? new T.Fog(0xc0d9e3, 35, 122) : new T.Fog(0xbcc8bb, 25, 107)
     const shadow = this.sun.shadow
     this.sun.castShadow = true
     const resolution = matchMedia('(pointer: coarse)').matches ? 768 : 1536
@@ -599,9 +699,10 @@ export class SceneView {
     shadow.normalBias = .047
     shadow.bias = -.00018
     shadow.radius = 1.9
-    this.scene.add(this.sun,this.sun.target,new T.HemisphereLight(0xb7d7f1,0x8d7653,1.36))
+    this.scene.add(this.sun,this.sun.target,new T.HemisphereLight(0xb7d7f1,0x8d7653,amberFord ? 1.15 : 1.36))
     cover(this.scene,this.obstacles,artwork,this.wind)
-    stonework(this.scene,this.obstacles)
+    stonework(this.scene,this.obstacles,amberFord)
+    if (amberFord) amberBanks(this.scene,this.obstacles)
     northernRuins(this.scene,this.obstacles)
     for (const {root} of [...this.fires,...this.anchors,this.signal]) {
       const {x,y,z} = root.position
@@ -667,16 +768,17 @@ export class SceneView {
       model === 'Stag' ? { 'Material.001': 0xa4c7bf, 'Material.003': 0x595a56 } :
       sentry ? { Armor:0x473838,Boots:0x5e4942 } : { Main: 0x443730, Horns: 0xf3c686, Main_Light: 0x9c6150 }
     const actor = new Actor(this.artwork[model], boss ? model === 'Stag' ? 2.9 : 2.39 : sentry ? 1.94 : 1.03, 0, colors)
-    if (sentry) outfit(actor,'sentry')
+    if (sentry) { outfit(actor,'sentry'); mountCasterStaff(actor) }
     this.scene.add(actor.root)
     const target = patch(actor.root, thinRing, new T.MeshBasicMaterial({
       color: 0xffd388, transparent: true, opacity: .86, depthWrite: false,
     }), boss ? 1.35 : .71)
+    const snare = patch(actor.root,thinRing,snareGlow,.82,.055)
     const warning = new GroundWarning()
     this.scene.add(warning.mesh)
     const tether = sentry ? new T.Mesh(mendThread,mendGlow) : undefined
     if (tether) { tether.visible = false; this.scene.add(tether) }
-    const entry = { actor, target, warning, tether, x: enemy.x, z: enemy.z }
+    const entry = { actor, target, snare, warning, tether, x: enemy.x, z: enemy.z }
     this.bots.set(enemy,entry)
     return entry
   }
@@ -724,32 +826,53 @@ export class SceneView {
     else this.lastHero = { x: h.x, z: h.z }
     const stride = dt > 0 ? Math.min(1, moved / (dt * 6.9)) : h.movement
     const action = game.action
+    const scout = game.kit === 'scout'
+    const guard = game.kit === 'guardian'
+    this.staff.visible = !game.kit
+    this.equipment.sword.visible = this.equipment.shield.visible = this.equipment.helmet.visible = guard
+    this.braceRing.visible = guard && game.brace > 0
+    this.equipment.bow.visible = this.equipment.quiver.visible = scout
+    if (this.outfitKit !== game.kit) {
+      this.outfitKit = game.kit
+      for(const {material,name} of this.outfitTints) {
+        material.color.setHex(name === 'cloth' ? scout ? 0x435f46 : 0x263b51 : scout ? 0x715743 : 0x556d76)
+      }
+    }
     if (this.castPose) {
       this.castArms.forEach((arm,i)=>arm.quaternion.copy(this.castBase[i]))
       this.castPose = false
     }
     if (action) {
       const progress = action.age / actionLength[action.skill]
-      if (action.skill === 'roll') this.hero.animate('Roll_sword',dt,1,progress)
-      else if (action.skill === 'strike') {
+      if (action.skill === 'roll') this.hero.animate(scout ? 'Roll' : 'Roll_sword',dt,1,progress)
+      else if (action.skill === 'strike' && !scout) {
         const contact = strikeContact / actionLength.strike
         const clipContact = action.reverse ? .35 : .445
         const position = progress < contact ? progress / contact * clipContact :
           clipContact + (progress - contact) / (1 - contact) * (1 - clipContact)
         this.hero.animate(action.reverse ? 'Run_swordAttack' : 'swordAttackJump',dt,1,position)
       } else {
-        this.hero.animate('Idle_swordRight',dt)
+        this.hero.animate(scout ? 'Idle' : 'Idle_swordRight',dt)
         const raise = Math.sin(Math.PI * progress)
         this.castArms.forEach((arm,i)=>this.castBase[i].copy(arm.quaternion))
         this.castPose = true
-        this.castArms[0].rotateX(-raise * .69)
-        this.castArms[1].rotateX(-raise * (action.skill === 'heal' ? .85 : .32))
+        if (scout && (action.skill === 'strike' || action.skill === 'seal')) {
+          this.castArms[0].rotateX(-raise*.72)
+          this.castArms[0].rotateY(raise*.48)
+          this.castArms[1].rotateX(-raise*1.12)
+          this.castArms[1].rotateZ(raise*.56)
+        } else {
+          this.castArms[0].rotateX(-raise*.69)
+          this.castArms[1].rotateX(-raise*(action.skill === 'heal' || guard && action.skill === 'tactic' ? .85 : .32))
+        }
       }
-    } else this.hero.animate(stride > .06 ? 'Run_swordRight' : 'Idle_swordRight',dt,.85 + stride*.29)
+    } else this.hero.animate(stride > .06 ? scout ? 'Run' : 'Run_swordRight' : scout ? 'Idle' : 'Idle_swordRight',dt,.85 + stride*.29)
     this.keeper.animate('Idle',dt)
     this.cloak.rotation.x = this.reducedMotion ? 0 : .28 * stride + Math.sin(this.time*4.1)*(.015+.044*stride)
-    this.staff.localToWorld(this.staffTip.set(0,.85,0))
-    this.staffTrail.update(action,this.time,this.staff,this.staffTip,this.reducedMotion)
+    const weapon = guard ? this.equipment.sword : this.staff
+    weapon.localToWorld(this.staffTip.set(0,guard?.76:.85,0))
+    this.staffTrail.update(scout ? undefined : action,this.time,weapon,this.staffTip,this.reducedMotion)
+    this.arrows.draw(game.arrows,this.reducedMotion)
     for (const [i,f] of this.fires.entries()) {
       f.flame.visible=f.little.visible=game.lit[i] || game.quest==='light' && game.ritual?.index===i
       f.flame.rotation.y=this.time*1.7
@@ -819,6 +942,7 @@ export class SceneView {
       else actor.animate(speed > .15 ? sentry ? 'Walking' : 'Gallop' : 'Idle',dt,speed > .15 ? Math.min(1.68,speed*.38) : 1)
       actor.body.rotation.x = -wind * (sentry ? .058 : .18)
       bot.target.visible=alive&&game.selected===enemy.id
+      bot.snare.visible=alive&&!!enemy.snared
       if (bot.tether) {
         const ally = alive && enemy.intent?.kind === 'mend' && game.enemies.find(other=>other.hp > 0 && other.id === enemy.intent!.allyId)
         bot.tether.visible = !!ally

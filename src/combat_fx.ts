@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { floor, strikeContact, type Action, type Feedback, type Point } from './world.ts'
+import { floor, strikeContact, type Action, type Arrow, type Feedback, type Point } from './world.ts'
 import { meleeContactPoint, type MeleeImpactProfile } from './vendor/melee_contact.ts'
 
 const particle = new T.OctahedronGeometry(1, 0)
@@ -93,16 +93,47 @@ class Effect {
         }
         break
       }
+      case 'shot': {
+        this.tint.color.setHex(0x54d7ef)
+        this.accent.color.setHex(0xddfeff)
+        for(const [i,mesh] of this.lights.entries()) {
+          const angle=angles[i]+yaw
+          const radius=.07+motion*.78
+          point(mesh,x+Math.cos(angle)*radius,y+event.height+Math.sin(angle)*radius*.56,z+Math.sin(angle)*radius,.038*fade+.012,1.9)
+          mesh.rotation.z = angle
+        }
+        break
+      }
+      case 'brace':
+      case 'snare': {
+        const brace = event.kind === 'brace'
+        this.tint.color.setHex(brace ? 0xf6ba67 : 0x89b961)
+        this.accent.color.setHex(brace ? 0xffe6a8 : 0xd7e9ad)
+        this.ring.visible = true
+        this.ring.position.set(x,y+(brace ? 1.07 : .06),z)
+        this.ring.rotation.set(brace ? 0 : -Math.PI/2,brace ? yaw : 0,0,'YXZ')
+        if(brace) this.ring.position.addScaledVector(next.set(Math.sin(yaw),0,Math.cos(yaw)),.5)
+        this.ring.scale.setScalar((brace ? .49 : .65)+motion*.52)
+        for(const [i,mesh] of this.lights.entries()) {
+          const angle=angles[i]+motion*.7
+          const radius = .43+motion*.23
+          point(mesh,x+Math.cos(angle)*radius,y+(brace ? .74 : .08)+motion*.42,z+Math.sin(angle)*radius,.048*fade+.014,brace ? 2 : 3.5)
+          mesh.rotation.set(.22,yaw,angle*.45)
+        }
+        break
+      }
       case 'seal':
       case 'break': {
         const interrupted = event.kind === 'break'
-        this.tint.color.setHex(interrupted ? 0x8ff3e5 : 0x68d1ef)
-        this.accent.color.setHex(interrupted ? 0xffd88b : 0xc6fff8)
-        const from = event.from!
-        const followsAnchor = anchor.distanceToSquared(origin.set(from.x, floor(from.x, from.z) + 1.45, from.z)) < 8
+        const guard = event.kit === 'guardian'
+        const scout = event.kit === 'scout'
+        this.tint.color.setHex(guard ? 0xf6ae6e : scout ? 0xc696ff : interrupted ? 0x8ff3e5 : 0x68d1ef)
+        this.accent.color.setHex(interrupted || guard ? 0xffdfaa : 0xc6fff8)
+        const from = event.from
         const target = next.set(x, y + event.height, z)
-        if (followsAnchor) origin.copy(anchor)
-        if (t < .42) {
+        if (from && !event.kit && t < .42) {
+          origin.set(from.x,floor(from.x,from.z)+1.45,from.z)
+          if (anchor.distanceToSquared(origin)<8) origin.copy(anchor)
           const distance = origin.distanceTo(target)
           const wiggle = Math.min(.28, distance * .075)
           const blast = 1 - t / .42
@@ -125,7 +156,7 @@ class Effect {
             z + Math.sin(angle) * radius, (interrupted ? .13 : .09) * fade + .02, 2.1)
           mesh.rotation.set(.45, yaw, angle)
         }
-        if (interrupted) {
+        if (interrupted || guard) {
           this.ring.visible = true
           this.ring.position.set(x, y + event.height, z)
           this.ring.rotation.set(0, yaw, motion * .45)
@@ -204,6 +235,32 @@ export class CombatEffects {
       count++
     }
     for (; count < this.effects.length; count++) this.effects[count].group.visible = false
+  }
+}
+
+export class ArrowEffects {
+  private readonly shafts: Glint[] = []
+  private readonly shaftGeometry = new T.CylinderGeometry(.026,.013,1,6)
+  constructor(private readonly scene: T.Scene) {}
+
+  draw(arrows: readonly Arrow[], reduced: boolean) {
+    for(const [i,arrow] of arrows.entries()) {
+      let shaft = this.shafts[i]
+      if (!shaft) {
+        shaft = new T.Mesh(this.shaftGeometry,material())
+        shaft.material.opacity = .94
+        this.shafts.push(shaft)
+        this.scene.add(shaft)
+      }
+      const {x,y,z} = arrow.position
+      const {target} = arrow
+      shaft.material.color.setHex(arrow.skill === 'seal' ? 0xd2a1ff : 0xa2f4ff)
+      end.set(x,y,z)
+      origin.set(target.x-x,floor(target.x,target.z)+.8-y,target.z-z)
+      origin.normalize().multiplyScalar(reduced ? -.25 : -.7).add(end)
+      segment(shaft,origin,end,1)
+    }
+    for(let i=arrows.length;i<this.shafts.length;i++) this.shafts[i].visible=false
   }
 }
 

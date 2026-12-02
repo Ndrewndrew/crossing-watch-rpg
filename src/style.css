@@ -63,6 +63,7 @@ h1{margin:0;font:700 clamp(3.4rem,8.5vw,8.9rem)/.89 var(--serif);letter-spacing:
   position:relative;
   display:block;
   width:59px;
+  min-width:0;
   height:66px;
   text-align:center;
   border:1px solid #97835c;
@@ -96,7 +97,7 @@ h1{margin:0;font:700 clamp(3.4rem,8.5vw,8.9rem)/.89 var(--serif);letter-spacing:
   position:absolute;
   inset:auto 0 1px;
   color:#ebdeca;
-  font:700 .7rem/1.15 system-ui,sans-serif;
+  font:700 .7rem/1.04 system-ui,sans-serif;
 }
 .skill .timer {
   position:absolute;
@@ -305,3 +306,49 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
 
 .upgrade-card[aria-pressed="true"] { outline:2px solid #f3c77c; outline-offset:-3px; }
 [data-command="accept"]:disabled { opacity:.5; cursor:default; }
+
+.kit-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-block:14px; }
+.kit-card { display:grid; gap:5px; text-align:left; }
+.kit-card .kit-art { width:48px; height:48px; }
+.kit-card .kit-art,
+#hud[data-kit]:not([data-kit=""]) [data-skill=heal]::before,
+#hud[data-kit=guardian] [data-skill=strike]::before,
+#hud[data-kit=guardian] [data-skill=seal]::before,
+#hud[data-kit=guardian] [data-skill=tactic]::before,
+#hud[data-kit=scout] [data-skill=strike]::before,
+#hud[data-kit=scout] [data-skill=seal]::before,
+#hud[data-kit=scout] [data-skill=tactic]::before {
+  background:#27322b url('./art/kit-abilities.webp') var(--icon-x,0%) var(--icon-y,0%) / 300% 200% no-repeat;
+}
+.kit-card[data-kit=scout] .kit-art,
+#hud[data-kit=scout] [data-skill=strike] { --icon-x:100%; }
+#hud[data-kit=guardian] [data-skill=seal],
+#hud[data-kit=scout] [data-skill=seal] { --icon-x:50%; }
+#hud[data-kit=guardian] [data-skill=tactic] { --icon-x:50%; }
+#hud[data-kit=scout] [data-skill=seal],
+#hud[data-kit=scout] [data-skill=tactic],
+#hud[data-kit]:not([data-kit=""]) [data-skill=heal] { --icon-y:100%; }
+#hud[data-kit]:not([data-kit=""]) [data-skill=heal] { --icon-x:100%; }
+@media (max-width:380px) {
+  .action-bar .skill { width:min(57px,calc((100vw - 28px)/5)); }
+  .kit-cards { grid-template-columns:1fr; }
+}
+#hud[data-kit=guardian] [data-skill=seal]::before { filter:hue-rotate(-19deg) saturate(1.3); }
+#hud[data-kit=guardian] [data-skill=tactic]::before { filter:hue-rotate(27deg) saturate(.76); }
+#hud[data-kit=guardian] [data-skill=seal].low-spirit::before,
+#hud[data-kit=guardian] [data-skill=tactic].low-spirit::before { filter:saturate(.35) brightness(.7); }
+@media (max-width:475px) {
+  .kit-cards { grid-template-columns:1fr; }
+  .kit-card { grid-template-columns:48px minmax(0,1fr); min-height:80px; }
+  .kit-card .kit-art { grid-row:span 3; }
+  .boss-hud { top:174px; left:12px; transform:none; width:min(165px,43vw); }
+}
+
+.game-version { display:block; margin-top:.7rem; font:.75rem var(--mono); color:var(--dim); }
+#dialog:is([data-kit=guardian],[data-kit=scout]) .upgrade-card:is([data-icon=strike],[data-icon=seal],[data-icon=heal]) .upgrade-art {
+  background:#27322b url('./art/kit-abilities.webp') var(--icon-x,0%) var(--icon-y,0%) / 300% 200% no-repeat;
+}
+#dialog .upgrade-card[data-icon=heal] { --icon-x:100%; --icon-y:100%; }
+#dialog .upgrade-card[data-icon=seal] { --icon-x:50%; }
+#dialog[data-kit=scout] .upgrade-card[data-icon=strike] { --icon-x:100%; }
+#dialog[data-kit=scout] .upgrade-card[data-icon=seal] { --icon-y:100%; }
