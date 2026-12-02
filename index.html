@@ -7,8 +7,9 @@
   <meta name="description" content="A third-person browser RPG. Take the watch, light the beacons, and open the crossing.">
   <title>Crossing Watch</title>
   <link rel="icon" href="./dozor.png" type="image/png">
-  <script type="module" crossorigin src="./assets/index-RPGexvRz.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DHYpF6hN.css">
+  <link rel="preload" href="./assets/kit-abilities-BMxevdUk.webp" as="image">
+  <script type="module" crossorigin src="./assets/index-D_SN5dl0.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-goL67psr.css">
 </head>
 <body>
   <div id="game">
@@ -27,14 +28,15 @@
         <h1>Crossing<br>Watch</h1>
         <p class="pitch">The road fell silent at dusk. Find the ranger<br>and learn why no one crosses the bridge.</p>
         <button id="play" class="primary">Take the trail</button>
-        <button id="title-help" class="text-button">Controls</button> <a class="text-button" href="./onepage.html">About the game</a>
+        <button id="practice" class="text-button" disabled>Training yard</button> <button id="title-help" class="text-button">Controls</button> <a class="text-button" href="./onepage.html">About the game</a>
+        <small id="game-version" class="game-version"></small>
       </div>
     </main>
     <div id="hud" hidden>
       <section class="profile panel" aria-label="Character">
-        <div class="profile-title"><div class="badge"><span id="level">1</span></div><div><strong>Ranger</strong><small id="xp-label">0 / 70 XP</small></div></div>
+        <div class="profile-title"><div class="badge"><span id="level">1</span></div><div><strong id="kit-name">Ranger</strong><small id="xp-label">0 / 70 XP</small></div></div>
         <div class="resource health"><label>Health <b id="hp">100</b></label><div><i id="hp-bar"></i></div></div>
-        <div class="resource spirit" title="Staff hits restore Spirit. It recovers faster outside combat."><label>Spirit <b id="spirit">100</b></label><div><i id="spirit-bar"></i></div></div>
+        <div class="resource spirit" title="Weapon hits restore Spirit. It recovers faster outside combat."><label>Spirit <b id="spirit">100</b></label><div><i id="spirit-bar"></i></div></div>
       </section>
       <aside class="field-notes">
         <div class="map-shell" role="img" aria-label="Minimap"><canvas id="minimap" width="208" height="208" aria-hidden="true"></canvas><span aria-hidden="true">N</span></div>
@@ -66,6 +68,7 @@
           <button data-skill="seal" class="skill" aria-label="Seal" hidden><kbd aria-hidden="true">2</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Seal</span><span class="timer" aria-hidden="true" hidden></span></button>
           <button data-skill="heal" class="skill" aria-label="Heal"><kbd aria-hidden="true">3</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Heal</span><span class="timer" aria-hidden="true" hidden></span></button>
           <button data-skill="roll" class="skill" aria-label="Roll"><kbd aria-hidden="true">4</kbd><span class="skill-name">Roll</span><span class="timer" aria-hidden="true" hidden></span></button>
+          <button data-skill="tactic" class="skill" aria-label="Technique" hidden><kbd aria-hidden="true">5</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Technique</span><span class="timer" aria-hidden="true" hidden></span></button>
         </div>
         <p class="input-hint">WASD move <span>·</span> RMB orbit <span>·</span> E interact <span>·</span> Tab target</p>
       </div>
