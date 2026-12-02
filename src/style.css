@@ -112,18 +112,24 @@ h1{margin:0;font:700 clamp(3.4rem,8.5vw,8.9rem)/.89 var(--serif);letter-spacing:
 .input-hint { margin:0; font:.68rem var(--mono); white-space:nowrap; color:#f2eddb; text-shadow:0 2px 5px #101d24; }
 .input-hint span { padding:0 5px; color:var(--gold); }
 
-.cast-warning {
+.cast-warnings {
   position:absolute;
+  display:grid;
+  gap:4px;
+  pointer-events:none;
   bottom:112px;
   left:50%;
   transform:translateX(-50%);
   width:min(270px,78vw);
+}
+.cast-warning {
   padding:7px 10px 6px;
   border:1px solid #c98b6e;
   border-radius:3px;
   background:#211b17f0;
   box-shadow:0 3px 10px #1519128c;
 }
+#support-warning { order:-1; }
 .cast-warning > div:first-child { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:.79rem; }
 .cast-warning strong { color:#ffe6cc; }
 .cast-warning span { color:#f7d6ab; font:700 .74rem var(--mono); white-space:nowrap; }
@@ -166,7 +172,7 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
   .input-hint { display:none; }
   .action-bar { gap:5px; }
   .boss-hud { top:207px; width:min(235px,74vw); }
-  .cast-warning { bottom:92px; }
+  .cast-warnings { bottom:92px; }
   .prompt { bottom:86px; }
 }
 @media (pointer:coarse) {
@@ -174,7 +180,10 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
   .joystick i { width:27px; height:27px; border:1px solid #e9d59e99; border-radius:50%; background:#5c7869b0; }
   .touch-use { display:block; position:absolute; right:12px; bottom:max(97px,calc(env(safe-area-inset-bottom) + 78px)); min-height:44px; }
   .input-hint,.help,.prompt kbd,.skill kbd { display:none; }
-  .cast-warning { width:min(224px,54vw); bottom:168px; }
+  .cast-warnings { width:min(224px,54vw); bottom:168px; }
+}
+@media (max-width:620px) and (orientation:portrait) {
+  #hud:has(.cast-warning:not([hidden])) .message { top:42%; bottom:auto; }
 }
 @media (max-height:495px) and (orientation:landscape) {
   .profile,.field-notes { top:53px; }
@@ -186,7 +195,7 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
   .action-deck { bottom:7px; }
   .prompt { bottom:81px; }
   .boss-hud { top:59px; }
-  .cast-warning { bottom:87px; }
+  .cast-warnings { bottom:87px; }
   .joystick,.touch-use { bottom:16px; }
 }
 @media (prefers-reduced-motion:reduce) {
@@ -276,14 +285,10 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
 .upgrade-card:hover,.upgrade-card:focus-visible { background:#253732;border-color:#ebc88a; }
 .upgrade-art {
   width:42px;height:42px;
-  background:var(--talent-icon) center/cover;
+  object-fit:cover;
   border:1px solid #9d8152;
   border-radius:2px;
 }
-.upgrade-card[data-icon="strike"] { --talent-icon:url('./art/strike.webp'); }
-.upgrade-card[data-icon="seal"] { --talent-icon:url('./art/seal.webp'); }
-.upgrade-card[data-icon="heal"] { --talent-icon:url('./art/heal.webp'); }
-.upgrade-card[data-icon="roll"] { --talent-icon:url('./art/roll.webp'); }
 .upgrade-card kbd {
   position:absolute;top:13px;right:13px;
   color:#f1ce99;
@@ -315,14 +320,6 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
 }
 
 .game-version { display:block; margin-top:.7rem; font:.75rem var(--mono); color:var(--dim); }
-#dialog:is([data-kit=guardian],[data-kit=scout]) .upgrade-card:is([data-icon=strike],[data-icon=seal],[data-icon=heal]) .upgrade-art {
-  background:#27322b url('./art/kit-abilities.webp') var(--icon-x,0%) var(--icon-y,0%) / 300% 200% no-repeat;
-}
-#dialog .upgrade-card[data-icon=heal] { --icon-x:100%; --icon-y:100%; }
-#dialog .upgrade-card[data-icon=seal] { --icon-x:50%; }
-#dialog[data-kit=scout] .upgrade-card[data-icon=strike] { --icon-x:100%; }
-#dialog[data-kit=scout] .upgrade-card[data-icon=seal] { --icon-y:100%; }
-
 .ability-state,.player-cast {
   margin:0;
   background:#243936ee;
@@ -342,15 +339,15 @@ dialog{width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 26px);overflo
 .player-cast i { position:absolute; inset:auto 0 0; background:#eac572; height:3px; transform-origin:left; }
 #hud[data-trial] .skill.needs-setup::before { filter:grayscale(.8) brightness(.53); }
 #hud[data-trial] .skill .timer { font-size:.69rem; }
-#hud[data-trial] .cast-warning { bottom:184px; }
+#hud[data-trial] .cast-warnings { bottom:184px; }
 @media (min-width:961px) {
-  #hud[data-trial] .cast-warning { bottom:125px; left:clamp(20px,4vw,70px); transform:none; }
+  #hud[data-trial] .cast-warnings { bottom:125px; left:clamp(20px,4vw,70px); transform:none; }
 }
 @media (max-width:560px) {
   #hud[data-trial] .action-bar { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; }
   #hud[data-trial] .skill { width:min(53px,21vw); height:51px; }
   #hud[data-trial] .skill-name { font-size:.57rem; }
-  #hud[data-trial] .cast-warning { bottom:204px; }
+  #hud[data-trial] .cast-warnings { bottom:204px; }
   #hud[data-trial] .joystick { bottom:max(125px,calc(env(safe-area-inset-bottom) + 115px)); }
   #hud[data-trial] .message { bottom:280px; }
 }

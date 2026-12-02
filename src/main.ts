@@ -50,7 +50,7 @@ function store(save: TrekSave) {
 el('game-version').textContent = 'v'+version
 const initialEntry=loadSave()
 if(initialEntry.kit&&initialEntry.quest!=='dawn')start.textContent='Resume watch'
-const entryButtons = [start,el<HTMLButtonElement>('practice'),el<HTMLButtonElement>('class-trial')]
+const entryButtons = [start,el<HTMLButtonElement>('practice'),el<HTMLButtonElement>('class-trial'),el<HTMLButtonElement>('shore-practice')]
 const loading = el('world-loading')
 const progress = el<HTMLProgressElement>('load-progress')
 const loadStatus = el('load-status')
@@ -68,7 +68,7 @@ function initialHelp() {
   dialog.showModal()
 }
 el('title-help').addEventListener('click',initialHelp)
-type Entry = 'play'|'practice'|'class-trial'
+type Entry = 'play'|'practice'|'class-trial'|'shore-practice'
 type EntryHandler = (entry:Entry,kit?:Kit)=>void
 let gameLoad:Promise<SceneView>|undefined
 let launchIntent=0
@@ -239,11 +239,13 @@ function boot(view: SceneView):EntryHandler {
   const minimap = new Minimap(el<HTMLCanvasElement>('minimap'))
   const playerCast = el('player-cast')
   const abilityState = el('ability-state')
-  const castWarning = el('cast-warning')
-  const castName = el('cast-name')
-  const castTime = el('cast-time')
-  const castProgress = el('cast-progress')
-  const castResponse = el('cast-response')
+  const castRows = ['cast','support'].map(prefix=>({
+    panel:el(prefix+'-warning'),
+    name:el(prefix+'-name'),
+    time:el(prefix+'-time'),
+    progress:el(prefix+'-progress'),
+    response:el(prefix+'-response'),
+  }))
   const controls = document.querySelectorAll<HTMLButtonElement>('[data-skill]')
   const slots = Array.from(controls).map(button => ({
     button,
@@ -263,7 +265,7 @@ function boot(view: SceneView):EntryHandler {
   let orbitAt = { x: 0, y: 0 }
   let campaign = new Trek(initialSave,view.obstacles)
   let inGame = false
-  let training = false
+  let training: Exclude<Entry,'play'>|undefined
   let classTrial = false
   let dialogType = ''
   let auto = false
@@ -373,7 +375,7 @@ function boot(view: SceneView):EntryHandler {
 
   function goHome() {
     inGame = false
-    training = false
+    training = undefined
     classTrial = false
     if (dialog.open) dialog.close()
     campaign = new Trek(initialSave,view.obstacles)
@@ -393,6 +395,7 @@ function boot(view: SceneView):EntryHandler {
     const resume = saved.quest === 'clear' && saved.watchKills !== undefined ? {...saved,quest:'orders' as const} : saved
     campaign = new Trek(resume.quest === 'dawn' ? initialSave : resume,view.obstacles)
     if (classTrial) campaign.startClassTrial()
+    if(training==='shore-practice')campaign.startShorePractice()
     saveCampaign(campaign.checkpoint)
     lastSave = campaign.checkpoint
     lastQuest = undefined
@@ -400,6 +403,7 @@ function boot(view: SceneView):EntryHandler {
     title.hidden = true
     view.reset()
     if (classTrial) view.yaw = .42
+    if(training==='shore-practice')view.toward(campaign.objective,campaign.hero)
     updateHud()
     prepareSound()
     canvas.focus({preventScroll:true})
@@ -424,14 +428,16 @@ function boot(view: SceneView):EntryHandler {
     })
   }
 
-  function startYard(kit: Kit, trial = false) {
-    training = true
-    classTrial = trial
-    bringBack(trial?{...initialSave,kit,quest:'warden',lit:[true,true,true],huntKills:3}:{...initialSave,kit,lesson:0})
+  function startTraining(kit:Kit,mode:Exclude<Entry,'play'>) {
+    training=mode
+    classTrial=mode==='class-trial'
+    bringBack(mode==='shore-practice'?{...initialSave,kit,quest:'light',lit:[true,false,false],huntKills:3}:
+      classTrial?{...initialSave,kit,quest:'warden',lit:[true,true,true],huntKills:3}:{...initialSave,kit,lesson:0})
   }
 
-  function restartYard() {
-    showKits(kit=>startYard(kit,classTrial),campaign.kit,classTrial)
+  function restartTraining() {
+    const mode=training
+    if(mode)showKits(kit=>startTraining(kit,mode),campaign.kit,classTrial)
   }
 
   let pendingTalent = ''
@@ -445,8 +451,9 @@ function boot(view: SceneView):EntryHandler {
         <h2 id="dialog-title">Choose an upgrade</h2>
       </header>
       <div class="upgrade-cards">${cards.map(card=>talentPresentation(card,campaign.kit)).map((talent,i)=>`
-        <button class="upgrade-card" aria-pressed="false" data-talent="${talent.id}" data-icon="${talent.icon}">
-          <span class="upgrade-art" aria-hidden="true"></span><kbd aria-hidden="true">${i+1}</kbd>
+        <button class="upgrade-card" aria-pressed="false" data-talent="${talent.id}">
+          <img class="upgrade-art" width="42" height="42" alt="" src="${skillIcon(talent.stat==='spirit'?undefined:campaign.kit,talent.icon)}">
+          <kbd aria-hidden="true">${i+1}</kbd>
           <strong>${talent.name}</strong><span>${talent.text}</span>
         </button>
       `).join('')}</div>
@@ -549,7 +556,7 @@ function boot(view: SceneView):EntryHandler {
       ${learned.length ? '<p class="learned"><strong>Upgrades</strong> · '+learned.join(', ')+'</p>' : ''}
       <div class="dialog-actions"><button class="primary" data-command="close">Resume</button>
       <button class="quiet" data-command="help">Controls</button>
-      ${training || campaign.canEquip ? '<button class="quiet" data-command="equip">'+(classTrial?'Restart class trial':training?'Restart training':'Change weapon')+'</button>' : ''}
+      ${training || campaign.canEquip ? '<button class="quiet" data-command="equip">'+(classTrial?'Restart class trial':training==='shore-practice'?'Restart skirmish':training?'Restart training':'Change weapon')+'</button>' : ''}
       <button class="text-button" data-command="home">Main menu</button></div>`)
   }
 
@@ -557,7 +564,7 @@ function boot(view: SceneView):EntryHandler {
     if (training) {
       inGame = false
       openPanel('end',`
-        <h2 id="dialog-title">${campaign.fallen ? 'Training ended' : classTrial ? 'Trial complete' : 'Yard cleared'}</h2>
+        <h2 id="dialog-title">${campaign.fallen ? 'Training ended' : classTrial ? 'Trial complete' : training==='shore-practice'?'Shore cleared':'Yard cleared'}</h2>
         <div class="dialog-actions"><button class="primary" data-command="equip">Train again</button>
         <button class="text-button" data-command="home">Main menu</button></div>`)
       return
@@ -593,7 +600,7 @@ function boot(view: SceneView):EntryHandler {
     if (command === 'close') dialog.close()
     if (command === 'help') help()
     if (command === 'equip') {
-      if (training) restartYard()
+      if (training) restartTraining()
       else if (campaign.canEquip) showKits(kit=>{
         if (!campaign.equip(kit)) return
         saveCampaign(campaign.checkpoint)
@@ -627,8 +634,8 @@ function boot(view: SceneView):EntryHandler {
   pause.addEventListener('click', showPause)
   function startEntry(entry:Entry,kit?:Kit){
     if(entry!=='play'){
-      if(kit)startYard(kit,entry==='class-trial')
-      else showKits(chosen=>startYard(chosen,entry==='class-trial'),undefined,entry==='class-trial')
+      if(kit)startTraining(kit,entry)
+      else showKits(chosen=>startTraining(chosen,entry),undefined,entry==='class-trial')
       return
     }
     const saved=loadSave()
@@ -730,7 +737,8 @@ function boot(view: SceneView):EntryHandler {
     if (event.pointerId !== orbitId) return
     const dx = event.clientX-orbitAt.x, dy = event.clientY-orbitAt.y
     pointerTravel += Math.hypot(dx,dy)
-    if (event.pointerType !== 'touch' || pointerTravel > 6) view.orbit(dx,dy)
+    const directTouch = event.pointerType === 'touch'
+    if (!directTouch || pointerTravel > 6) view.orbit(dx,directTouch ? -dy : dy)
     orbitAt = {x:event.clientX,y:event.clientY}
   })
   canvas.addEventListener('pointerup', event => {
@@ -770,7 +778,7 @@ function boot(view: SceneView):EntryHandler {
   function updateHud() {
     const h = campaign.hero
     const fieldTitle = classTrial ? campaign.trialStage===1 ? 'Break the Ash Mend' : 'Defeat the Shoal Warden' :
-      campaign.fieldTitle
+      training==='shore-practice'?'Shore skirmish':campaign.fieldTitle
     const nameLabel = campaign.loadout?.name ?? 'Ranger'
     el('kit-name').textContent = nameLabel
     hud.dataset.kit = campaign.kit ?? ''
@@ -787,7 +795,7 @@ function boot(view: SceneView):EntryHandler {
     const detail=classTrial ? campaign.trialStage===1 ?
       'Stop the caster and defeat both foes. Use 5–8 to chain your class abilities.' :
       'Cross the bridge. The Warden summons help when its health falls below half.' :
-      campaign.hint
+      training==='shore-practice'?'Approach the pack. Control the smaller crabs and step out of Shell Crush. Retreat from the beacon grounds to reset the pack.':campaign.hint
     description.textContent=touch.matches?detail.replace('press E','tap Interact')
       .replace('Press F for one attack or toggle auto-attack with 1.','Tap Attack to toggle auto-attack.')
       .replace(' (2). Hover the skill to check its range.','. Hold the skill to check its range.'):detail
@@ -824,26 +832,18 @@ function boot(view: SceneView):EntryHandler {
       status.dataset.state = campaign.autoStatus === 'Auto-attack' ? 'ready' : campaign.autoStatus ? 'blocked' : ''
     }
     const active = campaign.enemiesAlive.filter(enemy => enemy.intent && distance(h,enemy) < 17)
-    const threatening = active.filter(enemy => castContains(enemy,enemy.intent!,h))
+    const threats = active.filter(enemy=>castContains(enemy,enemy.intent!,h))
       .sort((a,b)=>a.intent!.time-b.intent!.time)
-    const caster = threatening[0] ?? active.find(enemy=>interruptible(enemy.intent!.kind)) ?? active[0]
-    const cast = caster?.intent
-    castWarning.hidden = !cast
-    if (cast) {
-      const spec = casts[cast.kind]
-      castWarning.dataset.threat = interruptible(cast.kind) ? 'interrupt' : 'danger'
-      castName.textContent = caster.dummy===1?'Rune Charge':spec.label
-      castTime.textContent = formatter.format(Math.ceil(cast.time * 10) / 10) + ' s'
-      meter(castProgress, telegraphFillOf(cast.time,caster.dummy===1?yardCastTime:spec.seconds))
-      const canSeal = interruptible(cast.kind) && campaign.canInterrupt(caster)
-      if (canSeal && caster === (campaign.target ?? campaign.enemiesAlive.slice().sort((a,b)=>distance(h,a)-distance(h,b))[0])) {
-        castResponse.textContent = 'Interrupt with '+campaign.skillName('seal')+(touch.matches?'':' · 2')
-      } else if (interruptible(cast.kind) && campaign.kit === 'guardian' && distance(h,caster)>campaign.interruptRange) {
-        castResponse.textContent = 'Move in for Shield Bash'
-      } else if (cast.kind === 'mend') castResponse.textContent = 'Attack the caster'
-      else if (cast.kind === 'mist' || cast.kind === 'jab') castResponse.textContent = 'Leave the circle'
-      else castResponse.textContent = cast.kind === 'arc' ? 'Step out of the arc' : 'Sidestep the line'
-    }
+    const threat = threats[0]
+    const vulnerable = active.filter(enemy=>enemy!==threat && interruptible(enemy.intent!.kind))
+    const current = campaign.target??((vulnerable.length || threat&&interruptible(threat.intent!.kind)) ? campaign.enemiesAlive.reduce<Enemy | undefined>(
+      (nearest,enemy)=>!nearest||distance(h,enemy)<distance(h,nearest)?enemy:nearest,undefined) : undefined)
+    const interruptTarget = vulnerable.find(enemy=>enemy===current) ??
+      vulnerable.sort((a,b)=>a.intent!.time-b.intent!.time)[0]
+    const primary = threat ?? interruptTarget ?? active[0]
+    const secondary = threat ? interruptTarget ?? threats.find(enemy=>enemy!==threat && enemy.intent?.kind==='crush') : undefined
+    updateCastWarning(castRows[0],primary,current)
+    updateCastWarning(castRows[1],secondary,current)
     const playerAction = campaign.action
     const ability = playerAction?.ability && abilities[playerAction.ability]
     const preparing = !!ability && !!playerAction && playerAction.age<ability.impact
@@ -900,6 +900,27 @@ function boot(view: SceneView):EntryHandler {
     if(inspected) updateTooltip(inspected)
   }
 
+  function updateCastWarning(row:(typeof castRows)[number],caster:Enemy|undefined,current:Enemy|undefined) {
+    const cast=caster?.intent
+    row.panel.hidden=!cast
+    if(!caster||!cast)return
+    const spec=casts[cast.kind]
+    row.panel.dataset.threat=interruptible(cast.kind)?'interrupt':'danger'
+    row.name.textContent=caster.dummy===1?'Rune Charge':spec.label
+    row.time.textContent=formatter.format(Math.ceil(cast.time*10)/10)+' s'
+    meter(row.progress,telegraphFillOf(cast.time,caster.dummy===1?yardCastTime:spec.seconds))
+    const status=campaign.interruptStatus(caster)
+    if(status==='ready'){
+      row.response.textContent=caster===current?'Interrupt with '+campaign.skillName('seal')+(touch.matches?'':' · 2'):'Target the caster to interrupt'
+    }else if(status==='range')row.response.textContent='Move closer to interrupt'
+    else if(status==='cover')row.response.textContent='Find a clear line to the caster'
+    else if(status==='spirit')row.response.textContent='Not enough Spirit to interrupt'
+    else if(status==='late')row.response.textContent=cast.kind==='mend'?'Too late to interrupt':'Too late to interrupt · Leave the circle'
+    else if(cast.kind==='mend')row.response.textContent='Attack the caster'
+    else if(cast.kind==='mist'||cast.kind==='jab')row.response.textContent='Leave the circle'
+    else row.response.textContent=(cast.kind==='arc'||cast.kind==='crush')?'Step out of the arc':'Sidestep the line'
+  }
+
   function place(tag: HTMLElement, x: number, y: number, z: number) {
     const p=view.project(x,y,z)
     if(!p.visible||p.x<8||p.x>canvas.clientWidth-8||p.y<69||p.y>canvas.clientHeight-79)return false
@@ -927,13 +948,13 @@ function boot(view: SceneView):EntryHandler {
       }
       seen.add(enemy.id)
       tag.querySelector('span')!.textContent = enemy.intent?.kind === 'mend' ? (enemy.dummy!==undefined?'Rune Target · Charging':'Ash caster · Mending an ally') : enemy.title ?? enemyName[enemy.kind]
-      const condition=enemy.frozen?'Frozen':enemy.rooted?'Rooted':enemy.frosted?'Chilled':enemy.snared?'Slowed':''
+      const condition=enemy.frozen?'Frozen':enemy.rooted?'Rooted':enemy.frosted?'Chilled':enemy.snared?'Slowed':enemy.shore?.state==='returning'?'Returning':''
       const status=tag.querySelector('small')??tag.appendChild(document.createElement('small'))
       status.hidden=!condition
       if(status.textContent!==condition)status.textContent=condition
       tag.dataset.condition=condition.toLowerCase()
       tag.classList.toggle('target',campaign.selected===enemy.id)
-      tag.hidden=!place(tag,enemy.x,floor(enemy.x,enemy.z)+(isBoss(enemy.kind)?2.94:enemy.kind==='sentry'?2.2:1.36),enemy.z)
+      tag.hidden=!place(tag,enemy.x,floor(enemy.x,enemy.z)+(isBoss(enemy.kind)?2.94:enemy.kind==='sentry'?2.2:enemy.kind==='shellback'?1.67:1.36),enemy.z)
       meter(tag.querySelector('i')!,enemy.hp/enemy.hpMax)
     }
     for(const [id,tag] of enemyTags){
@@ -1008,7 +1029,7 @@ function boot(view: SceneView):EntryHandler {
         else playSound(182, 139, .13)
       }
       if(now>=nextHudAt){updateHud();nextHudAt=now+63}
-      if(campaign.fallen||campaign.quest==='clear'||campaign.quest==='dawn'||training&&!classTrial&&campaign.lesson===3 || classTrial&&!campaign.enemiesAlive.length)end()
+      if(campaign.fallen||campaign.quest==='clear'||campaign.quest==='dawn'||training==='practice'&&campaign.lesson===3 || (classTrial||training==='shore-practice')&&!campaign.enemiesAlive.length)end()
       else if(campaign.cipherOpen) showCipher()
       else if(!training && campaign.upgrade) pickUpgrade()
     }

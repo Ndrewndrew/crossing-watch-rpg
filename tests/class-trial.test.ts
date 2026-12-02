@@ -96,11 +96,15 @@ test('the trial advances to the real Warden after both defenders fall',()=>{
   assert.equal(boss.hp,245)
 })
 
-test('the campaign retains the existing class techniques and level gate',()=>{
-  const campaign=new Trek({...initialSave,kit:'guardian'})
-  assert.equal(campaign.skillName('tactic'),'Brace')
-  assert.equal(campaign.unlocked('technique'),false)
-  assert.equal(campaign.unlocked('seal'),false)
+test('the campaign uses the same class tactics as the trial and preserves level gates',()=>{
+  for (const kit of ['guardian','scout','mage'] as const) {
+    const campaign=new Trek({...initialSave,kit})
+    const practice=trial(kit)
+    assert.equal(campaign.skillName('tactic'),practice.skillName('tactic'))
+    assert.equal(campaign.unlocked('tactic'),true)
+    assert.equal(campaign.unlocked('technique'),false)
+    assert.equal(campaign.unlocked('seal'),false)
+  }
 })
 
 test('the trial shield bash interrupts only when the shield connects',()=>{

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { bridge, bridgeX, bridgeHeight, castContains, distance, floor, passSite, strikeContact, Trek, type Control } from '../src/world.ts'
+import { bridge, bridgeX, bridgeHeight, castContains, castShape, distance, floor, passSite, strikeContact, Trek, type Control } from '../src/world.ts'
 
 import { clearCameraFraction } from '../src/camera_clearance.ts'
 
@@ -84,7 +84,7 @@ test('A new ranger can finish the questline with normal game actions', () => {
   assert.equal(trek.level,8)
   assert.equal(trek.xp,833)
   assert.equal(trek.talents.length,6)
-  assert(trek.seconds>=300 && trek.seconds<=600, `Finished in ${trek.seconds.toFixed(1)} seconds`)
+  assert(trek.seconds>=240 && trek.seconds<=600, `Finished in ${trek.seconds.toFixed(1)} seconds`)
   console.log('Active gameplay:',trek.seconds.toFixed(1),'seconds')
 
 })
@@ -115,6 +115,14 @@ for (const kit of ['guardian','scout','mage'] as const) {
     assert.equal(saved.kit,kit)
     assert.equal(saved.lesson,3)
     assert.equal(saved.quest,'report')
+    advance(trek,()=>!!trek.prompt)
+    tick(trek,{x:0,z:0,interact:true})
+    advance(trek,()=>!!trek.prompt)
+    tick(trek,{x:0,z:0,interact:true})
+    advance(trek,()=>trek.quest==='anchors',true)
+    defend(trek)
+    advance(trek,()=>trek.quest==='clear',true)
+    assert.equal(new Trek(trek.checkpoint).kit,kit)
   })
 }
 
@@ -262,7 +270,7 @@ test('A defense waits for time inside the circle and all waves', () => {
   Object.assign(trek.hero,trek.objective)
   tick(trek,{x:0,z:0,interact:true})
   assert(trek.ritual)
-  assert.equal(trek.enemies.length,1)
+  assert.equal(trek.enemies.length,2)
   assert.equal(trek.lit.filter(Boolean).length,0)
   Object.assign(trek.hero,{x:35,z:34})
   const before = trek.ritual.elapsed
@@ -303,6 +311,30 @@ test('A sentry heals the marked ally unless the player interrupts the caster', (
   }
 })
 
+test('Ash Mend needs a clear line to its ally at the start and at impact',()=>{
+  const wall={x:0,z:14.5,radius:.65,base:0,top:4}
+  const trek=new Trek({quest:'hunt',lit:[false,false,false],huntKills:0,seconds:0},[wall])
+  const hound=trek.enemies[0]
+  Object.assign(hound,{x:0,z:13,hp:hound.hpMax-30,stagger:12})
+  const caster: typeof hound={...hound,id:'sentry',kind:'sentry' as const,x:0,z:16,hp:66,hpMax:66,stagger:0,ready:0}
+  trek.enemies=[hound,caster]
+  Object.assign(trek.hero,{x:0,z:19})
+  tick(trek)
+  assert.equal(caster.intent?.kind,'bolt')
+
+  hound.x=2.3
+  caster.intent=undefined
+  caster.ready=0
+  tick(trek)
+  assert.equal(caster.intent?.kind,'mend')
+  assert.equal(caster.intent?.allyId,hound.id)
+
+  hound.x=0
+  for(let i=0;i<48;i++)tick(trek)
+  assert.equal(hound.hp,hound.hpMax-30)
+  assert(!trek.effects.some(effect=>effect.kind==='mend'))
+})
+
 test('A follow-up bite can be avoided by stepping out after the first lunge', () => {
   for (const retreat of [false,true]) {
     const trek = new Trek({quest:'hunt',lit:[false,false,false],huntKills:0,seconds:0})
@@ -316,21 +348,117 @@ test('A follow-up bite can be avoided by stepping out after the first lunge', ()
   }
 })
 
+function shoreFight(kit:'guardian'|'scout'='guardian',heavy=false,cover=false) {
+  const wall={x:-1.7,z:13,base:-1,top:4,radius:.72}
+  const trek=new Trek({kit,quest:'light',lit:[heavy,false,false],huntKills:3,seconds:0},cover?[wall]:[])
+  Object.assign(trek.hero,{x:13,z:2})
+  tick(trek,{x:0,z:0,interact:true})
+  const [first,second,third]=trek.enemies
+  const pack={x:0,z:13}
+  for(const [i,enemy] of trek.enemies.entries()){
+    const home={x:i*3.1,z:13}
+    Object.assign(enemy,home)
+    enemy.shore={pack,home,state:'idle'}
+  }
+  return {trek,first,second,third}
+}
+
+test('Shore crabs need sight inside 4 m and alert only nearby members of their own pack',()=>{
+  const {trek,first,second}=shoreFight('guardian',false,true)
+  const stranger={...second,id:'other-pack',x:5,z:16,shore:{...second.shore!,state:'idle' as const,pack:{x:5,z:16}}}
+  trek.enemies.push(stranger)
+  Object.assign(trek.hero,{x:-3.8,z:13})
+  tick(trek)
+  assert.equal(first.shore?.state,'idle')
+  Object.assign(trek.hero,{x:0,z:17})
+  tick(trek)
+  assert.equal(first.shore?.state,'idle')
+  Object.assign(trek.hero,{x:0,z:16.9})
+  tick(trek)
+  assert.equal(first.shore?.state,'engaged')
+  assert.equal(second.shore?.state,'engaged')
+  assert.equal(stranger.shore?.state,'idle')
+})
+
+test('A ranged hit calls in the pack before retreat sends the wounded crabs home',()=>{
+  const {trek,first,second}=shoreFight('scout')
+  Object.assign(trek.hero,{x:0,z:20})
+  tick(trek,{x:0,z:0,select:first.id,skill:'strike'})
+  for(let i=0;i<18;i++)tick(trek)
+  assert(first.hp<first.hpMax)
+  assert.equal(first.shore?.state,'engaged')
+  assert.equal(second.shore?.state,'engaged')
+  Object.assign(trek.hero,{x:0,z:31})
+  tick(trek)
+  assert.equal(first.shore?.state,'returning')
+  assert.equal(first.intent,undefined)
+  for(let i=0;i<80;i++)tick(trek)
+  assert.equal(first.shore?.state,'idle')
+  assert.equal(second.shore?.state,'idle')
+  assert.equal(first.hp,first.hpMax)
+  assert(distance(first,first.shore!.home)<=.13)
+})
+
+test('An engaged crab circles cover when its first line to the player is blocked',()=>{
+  const {trek,first,second}=shoreFight('guardian',false,true)
+  second.hp=0
+  Object.assign(trek.hero,{x:0,z:16.5})
+  tick(trek)
+  assert.equal(first.shore?.state,'engaged')
+  Object.assign(trek.hero,{x:-3.8,z:13})
+  let cast=false
+  for(let i=0;i<80;i++){
+    tick(trek)
+    if(first.intent?.kind==='pinch'){cast=true;break}
+  }
+  assert(cast)
+  assert(first.x< -1.7)
+})
+
+test('A later shoreline defense adds the large Shellback and its cone attack',()=>{
+  const {trek,first,second,third}=shoreFight('guardian',true)
+  assert.deepEqual(trek.enemies.map(enemy=>enemy.kind),['crab','shellback','crab'])
+  assert(second.hpMax>first.hpMax*2)
+  Object.assign(trek.hero,{x:3.1,z:16.65})
+  for(let i=0;i<25&&!second.intent;i++)tick(trek)
+  assert.equal(second.intent?.kind,'crush')
+  assert.equal(castShape('crush'),'cone')
+  assert(castContains(second,second.intent!,trek.hero))
+  assert(!castContains(second,second.intent!,{x:second.x,z:second.z-2}))
+  assert.equal(third.shore?.state,'engaged')
+})
+
 test('Clearing a wave early gives a short breather that pauses outside the circle', () => {
   const trek = new Trek({quest:'light',lit:[false,false,false],huntKills:3,seconds:0})
   Object.assign(trek.hero,trek.objective)
   tick(trek,{x:0,z:0,interact:true})
   const ritual=trek.ritual!
   const site={x:trek.hero.x,z:trek.hero.z}
-  trek.enemies[0].hp=0
+  for (const enemy of trek.enemies) enemy.hp=0
   Object.assign(trek.hero,{x:35,z:34})
   for(let i=0;i<160;i++) tick(trek)
   assert.equal(ritual.wave,1)
   Object.assign(trek.hero,site)
-  for(let i=0;i<120;i++) tick(trek)
+  for(let i=0;i<62;i++) tick(trek)
   assert.equal(ritual.wave,1)
-  for(let i=0;i<8;i++) tick(trek)
+  for(let i=0;i<3;i++) tick(trek)
   assert.equal(ritual.wave,2)
+})
+
+test('the Warden closes the gap for Antler Sweep and can charge a distant hero',()=>{
+  for(const [gap,opening] of [[4.28,'arc'],[8,'rush']] as const){
+    const trek=new Trek({kit:'scout',quest:'warden',lit:[true,true,true],huntKills:3,seconds:0})
+    const boss=trek.warden!
+    Object.assign(trek.hero,{x:boss.x+gap,z:boss.z})
+    for(let i=0;i<90&&!boss.intent;i++)tick(trek)
+    assert.equal(boss.intent?.kind,opening)
+    if(opening==='rush'){
+      assert.equal(boss.casts,0)
+      for(let i=0;i<205&&boss.casts===0;i++)tick(trek)
+      assert.equal(boss.intent?.kind,'arc')
+      assert.equal(boss.casts,1)
+    }
+  }
 })
 
 test('Staff contact earns spirit once, and a ready spell still needs its full cost', () => {

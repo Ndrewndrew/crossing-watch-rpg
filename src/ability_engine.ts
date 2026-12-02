@@ -16,7 +16,7 @@ export function prepareAbility<T extends Target>(id: AbilityId, state: {
   if (spec.target==='enemy' || spec.target==='ground') {
     target = state.aim(spec.range)
     if (!target) return {reason:'No target in range for '+spec.name}
-    if (!state.lineClear(target)) return {reason:'Shot blocked'}
+    if (!state.lineClear(target)) return {reason:id==='bash'?'Target behind cover':'Shot blocked'}
   }
   const ground = spec.target==='ground' && target ? {x:target.x,z:target.z} : undefined
   return {cast:{ability:id,age:0,target,ground},cost:spec.cost,cooldown:spec.cooldown}

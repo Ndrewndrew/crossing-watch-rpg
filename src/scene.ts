@@ -6,6 +6,7 @@ import type { Kit } from './combat_kits.ts'
 import { ClassAvatar, loadClassAvatar } from './class_avatar.ts'
 import { HeroRig, rigMotion } from './hero_rig.ts'
 import { IceBinding } from './ice_binding.ts'
+import { ShoreCrab } from './shore_crab.ts'
 import { AbilityFields } from './ability_fields.ts'
 import { orders, posts } from './orders.ts'
 import { mountCasterStaff, mountEquipment } from './equipment.ts'
@@ -18,7 +19,7 @@ import { Actor, FoliageWind, loadSentinel, obstacleProfile, placeModels, type Ar
 import { shadowTexelWorldSize, snapShadowAnchor } from './vendor/shadow_texel_snap_core.ts'
 import turfUrl from './art/turf.webp'
 import trailUrl from './art/trail.webp'
-import { anchorSites, banksideTrees, beacons, bridge, bridgeHeight, bridgeX, jumpDuration, actionLength, strikeContact, casts, distance, floor, ground, isBoss, mira, passSite, river, roadX, sentinelSite, terrainGrid, wardenSite, watchSite, yardCastTime, yardCenter, type Enemy, type Point, type Trek } from './world.ts'
+import { anchorSites, banksideTrees, beacons, bridge, bridgeHeight, bridgeX, jumpDuration, actionLength, strikeContact, casts, distance, floor, ground, isBoss, isCrab, mira, passSite, river, roadX, sentinelSite, terrainGrid, wardenSite, watchSite, yardCastTime, yardCenter, type Enemy, type Point, type Trek } from './world.ts'
 import { clearCameraFraction, type CameraObstacle } from './camera_clearance.ts'
 import { createCameraBoom, stepCameraBoom } from './vendor/camera_boom_core.ts'
 
@@ -711,7 +712,7 @@ function defenseRing(scene: T.Scene, site: Point, radius = 13, color = 0xbbf6d3)
 
 export type RigReview = {camera:readonly [number,number,number,number]; gait?:number; gaitTime?:number; classAvatar?:boolean}
 
-type Bot = { actor: Actor; ice?:IceBinding; snare: T.Mesh; marks: T.Mesh; tether?: T.Mesh; target: T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>; warning: GroundWarning; x: number; z: number }
+type Bot = { actor: Actor | ShoreCrab; ice?:IceBinding; snare: T.Mesh; marks: T.Mesh; tether?: T.Mesh; target: T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>; warning: GroundWarning; x: number; z: number }
 export class SceneView {
   readonly scene = new T.Scene()
   readonly camera = new T.PerspectiveCamera(55,1,.1,150)
@@ -895,7 +896,7 @@ export class SceneView {
 
   orbit(dx:number,dy:number) {
     this.yaw -= dx * .0077
-    this.pitch = T.MathUtils.clamp(this.pitch - dy * .0045,.07,.71)
+    this.pitch = T.MathUtils.clamp(this.pitch + dy * .0045,.07,.71)
   }
 
   toward(point: {x:number,z:number}, hero: {x:number,z:number}) {
@@ -951,16 +952,20 @@ export class SceneView {
       model === 'Stag' ? { 'Material.001': 0xa4c7bf, 'Material.003': 0x595a56 } :
       sentry ? { Armor:0x473838,Boots:0x5e4942 } : { Main: 0x443730, Horns: 0xf3c686, Main_Light: 0x9c6150 }
     const asset=this.artwork[model]
-    if(!asset)return
-    const actor = new Actor(asset, boss ? model === 'Stag' ? 2.9 : 2.39 : sentry ? 1.94 : 1.03, 0, colors)
-    if(enemy.dummy!==undefined)dummyModel(actor,enemy.dummy===1)
-    else if (sentry) { outfit(actor,'sentry'); mountCasterStaff(actor) }
+    const crab=isCrab(enemy.kind)
+    if(!asset && !crab)return
+    const actor = crab ? new ShoreCrab(enemy.kind==='shellback') :
+      new Actor(asset!,boss ? model === 'Stag' ? 2.9 : 2.39 : sentry ? 1.94 : 1.03,0,colors)
+    if(actor instanceof Actor){
+      if(enemy.dummy!==undefined)dummyModel(actor,enemy.dummy===1)
+      else if(sentry){outfit(actor,'sentry');mountCasterStaff(actor)}
+    }
     this.scene.add(actor.root)
     const target = patch(actor.root, thinRing, new T.MeshBasicMaterial({
       color: 0xffd388, transparent: true, opacity: .86, depthWrite: false,
-    }), boss ? 1.35 : .71)
+    }), boss || enemy.kind==='shellback' ? 1.35 : crab ? .85 : .71)
     const snare = patch(actor.root,thinRing,snareGlow,.82,.055)
-    const marks = piece(actor.root,oct,markGlow,[.2,.33,.2],[0,boss?3.12:1.93,0])
+    const marks = piece(actor.root,oct,markGlow,[.2,.33,.2],[0,boss?3.12:enemy.kind==='shellback'?1.5:crab?1.06:1.93,0])
     const warning = new GroundWarning()
     this.scene.add(warning.mesh)
     const tether = sentry ? new T.Mesh(mendThread,mendGlow) : undefined

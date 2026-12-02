@@ -33,7 +33,7 @@ export const abilities = {
     target:'self', cost:31, cooldown:18, impact:.44, duration:.78, range:0,
   },
   trap: {
-    name:'Reed Trap', hint:'Set a trap under your target. It arms after 0.55 s and roots the first regular foe to cross it.',
+    name:'Reed Trap', hint:'Set a trap just in front of your target. It arms after 0.55 s and roots the first regular foe to cross it.',
     target:'ground', cost:16, cooldown:7, impact:.27, duration:.51, range:11,
   },
   mark: {

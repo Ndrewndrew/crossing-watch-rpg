@@ -1,3 +1,4 @@
+import { abilities, classAbilities } from './abilities.ts'
 import { kits, type Kit } from './combat_kits.ts'
 import type { Skill } from './world.ts'
 
@@ -54,15 +55,21 @@ export const talentRows: readonly (readonly [Talent,Talent,Talent])[] = [
   ],
 ]
 
-const kitNames: Record<string, readonly [string,string]> = {
-  iron: ['Honed Edge','Bodkin Heads'],
-  rune: ['Reinforced Rim','Etched Fletching'],
-  sweep: ['Wide Swing','Splinter Shot'],
-  etch: ['Quick Bash','Quick Seal Arrow'],
-  oak: ['Tempered Steel','Seasoned Bow'],
-  flare: ['Ember Rim','Burning Seal Arrow'],
-  cleave: ['Cleave','Shatter Shot'],
-  haft: ['Weighted Hilt','Ashwood Shafts'],
+const kitNames: Record<Kit,Partial<Record<string,string>>> = {
+  guardian:{
+    iron:'Honed Edge', rune:'Reinforced Rim', etch:'Quick Bash',
+    oak:'Tempered Steel', flare:'Ember Rim', haft:'Weighted Hilt',
+  },
+  scout:{
+    iron:'Bodkin Heads', rune:'Etched Fletching', sweep:'Splinter Shot',
+    etch:'Quick Release', oak:'Seasoned Bow', flare:'Burning Fletching',
+    cleave:'Shatter Shot', haft:'Ashwood Shafts',
+  },
+  mage:{
+    iron:'Focused Amber', rune:'Runic Imprint', sweep:'Amber Shards',
+    etch:'Quick Rune', oak:'Amber Conduit', flare:'Burning Rune',
+    cleave:'Shatter Amber', haft:'Condensed Amber', brand:'Runic Brand',
+  },
 }
 
 function talentAmount(talent: Talent, kit?: Kit) {
@@ -71,20 +78,47 @@ function talentAmount(talent: Talent, kit?: Kit) {
 
 export function talentPresentation(talent: Talent, kit?: Kit) {
   if (!kit) return talent
-  const name = (kit === 'mage' ? undefined : kitNames[talent.id]?.[kit === 'guardian' ? 0 : 1]) ?? talent.name
-  const interrupt = kits[kit].seal
+  const name = kitNames[kit][talent.id] ?? talent.name
+  const moves = classAbilities[kit]
+  const interrupt = abilities[moves.seal].name
   const attack = kits[kit].strike
   const amount = talentAmount(talent,kit)
   let text = talent.text
+  let skill: string | undefined
   switch (talent.stat) {
-    case 'melee': text = `${attack} deals ${amount} more damage.`; break
-    case 'cleave': text = `${attack} deals ${amount} extra damage to a second enemy within 3.6 m of the target.`; break
-    case 'strikeCooldown': text = `Reduce ${attack}'s cooldown by ${-amount} s.`; break
-    case 'sealBonus': text = `${interrupt} deals ${amount} more damage.`; break
-    case 'sealReach': text = `Extend ${interrupt} range by ${amount} m.`; break
-    case 'sealCooldown': text = `Reduce ${interrupt}'s cooldown by ${-amount} s.`; break
+    case 'melee': {
+      skill = attack
+      const bonusSkill = kit==='guardian' ? abilities[moves.technique].name : kit==='scout' ? abilities[moves.power].name : undefined
+      text = `${attack} deals ${amount} more damage.`
+      if(bonusSkill)text += ` The same bonus applies to ${bonusSkill}.`
+      break
+    }
+    case 'cleave':
+      skill = attack
+      text = `${attack} deals ${amount} additional splash damage to a second enemy within 3.6 m of the target.`
+      break
+    case 'strikeCooldown':
+      skill = attack
+      text = `Reduce ${attack}'s cooldown by ${-amount} s.`
+      break
+    case 'sealBonus':
+      skill = interrupt
+      text = `${interrupt} deals ${amount} more damage.`
+      break
+    case 'sealReach':
+      skill = interrupt
+      text = `Extend ${interrupt} range by ${amount} m.`
+      break
+    case 'sealCooldown':
+      skill = interrupt
+      text = `Reduce ${interrupt}'s cooldown by ${-amount} s.`
+      break
+    case 'breakRefund':
+      skill = interrupt
+      text = `Restore ${amount} more Spirit when ${interrupt} interrupts a spell.`
+      break
   }
-  return {...talent,name,text,amount}
+  return {...talent,name:skill?`${skill} · ${name}`:name,text,amount}
 }
 
 export function talentStats(choices: readonly string[], kit?: Kit) {

@@ -66,7 +66,7 @@ export class Minimap {
     if (game.quest === 'anchors') {
       for (const [index, anchor] of anchorSites.entries()) dot(anchor, 3.4, game.anchors[index] ? '#8e9690' : '#dfa3fd')
     }
-    for (const enemy of game.enemiesAlive) dot(enemy, isBoss(enemy.kind) ? 6 : 3.8, '#f2a282')
+    for (const enemy of game.enemiesAlive) dot(enemy, isBoss(enemy.kind) || enemy.kind==='shellback' ? 6 : 3.8, '#f2a282')
 
     const dx = x(focus) - radius
     const dz = z(focus) - radius
