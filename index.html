@@ -7,8 +7,8 @@
   <meta name="description" content="A third-person browser RPG. Take the watch, light the beacons, and open the crossing.">
   <title>Crossing Watch</title>
   <link rel="icon" href="./dozor.png" type="image/png">
-  <script type="module" crossorigin src="./assets/index-CYCw1f12.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DU6sPFis.css">
+  <script type="module" crossorigin src="./assets/index-BW726lG-.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CNbp2WI7.css">
 </head>
 <body>
   <div id="game">
@@ -27,7 +27,7 @@
         <h1>Crossing<br>Watch</h1>
         <p class="pitch">The road fell silent at dusk. Find the ranger<br>and learn why no one crosses the bridge.</p>
         <button id="play" class="primary">Take the trail</button>
-        <button id="practice" class="text-button">Training yard</button> <button id="class-trial" class="text-button">Class trial</button> <button id="title-help" class="text-button">Controls</button> <a class="text-button" href="./onepage.html">About the game</a>
+        <button id="practice" class="text-button">Training yard</button> <button id="class-trial" class="text-button">Class trial</button> <button id="shore-practice" class="text-button">Shore skirmish</button> <button id="title-help" class="text-button">Controls</button> <a class="text-button" href="./onepage.html">About the game</a>
         <div id="world-loading" class="world-loading" hidden><label for="load-progress" id="load-status" role="status">Preparing Amber Ford</label><progress id="load-progress"></progress></div>
         <small id="game-version" class="game-version"></small>
       </div>
@@ -57,10 +57,17 @@
         <div class="boss-meter"><i id="boss-bar"></i></div>
         <small id="target-status"></small>
       </section>
-      <div id="cast-warning" class="cast-warning" hidden>
-        <div><strong id="cast-name"></strong><span id="cast-time"></span></div>
-        <div class="cast-meter"><i id="cast-progress"></i></div>
-        <p id="cast-response"></p>
+      <div class="cast-warnings">
+        <div id="cast-warning" class="cast-warning" hidden>
+          <div><strong id="cast-name"></strong><span id="cast-time"></span></div>
+          <div class="cast-meter"><i id="cast-progress"></i></div>
+          <p id="cast-response"></p>
+        </div>
+        <div id="support-warning" class="cast-warning" hidden>
+          <div><strong id="support-name"></strong><span id="support-time"></span></div>
+          <div class="cast-meter"><i id="support-progress"></i></div>
+          <p id="support-response"></p>
+        </div>
       </div>
       <div class="action-deck">
         <p id="ability-state" class="ability-state" hidden></p>
