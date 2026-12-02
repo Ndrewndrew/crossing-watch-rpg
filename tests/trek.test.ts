@@ -89,15 +89,32 @@ test('A new ranger can finish the questline with normal game actions', () => {
 
 })
 
-for (const kit of ['guardian','scout'] as const) {
-  test(kit+' can complete the crossing and keep the chosen weapon',()=>{
-    const trek=new Trek({quest:'meet',kit,lit:[false,false,false],huntKills:0,seconds:0})
+for (const kit of ['guardian','scout','mage'] as const) {
+  test(kit+' can finish the lessons and complete the crossing',()=>{
+    const trek=new Trek({quest:'meet',kit,lesson:0,lit:[false,false,false],huntKills:0,seconds:0})
+    advance(trek,()=>trek.lesson===1,true)
+    const rune=trek.enemies.find(enemy=>enemy.dummy===1)!
+    for(let i=0;i<650 && trek.inLesson && trek.enemies.length;i++){
+      const gap=distance(trek.hero,rune)
+      const inReach=gap<=trek.interruptRange
+      if(inReach){
+        const skill=trek.canInterrupt(rune)?'seal':undefined
+        tick(trek,{x:0,z:0,select:rune.id,skill})
+      }else{
+        tick(trek,{x:(rune.x-trek.hero.x)/gap,z:(rune.z-trek.hero.z)/gap,select:rune.id})
+      }
+    }
+    assert.equal(trek.lesson,2)
+    assert.equal(trek.xp,0)
     advance(trek,()=>!!trek.prompt)
     tick(trek,{x:0,z:0,interact:true})
     advance(trek,()=>trek.quest==='light',true)
     defend(trek)
     advance(trek,()=>trek.quest==='report',true)
-    assert.equal(new Trek(trek.checkpoint).kit,kit)
+    const saved=new Trek(trek.checkpoint)
+    assert.equal(saved.kit,kit)
+    assert.equal(saved.lesson,3)
+    assert.equal(saved.quest,'report')
   })
 }
 

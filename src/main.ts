@@ -1,13 +1,14 @@
 import './style.css'
 import { version } from '../package.json'
-import { SceneView } from './scene.ts'
-import { loadArtwork } from './artwork.ts'
+import type { SceneView } from './scene.ts'
+import { abilityIcon, skillIcon } from './skill_icons.ts'
+import { abilities, abilityAreas, classAbilities, classSlots } from './abilities.ts'
 import { isKit, kits, type Kit } from './combat_kits.ts'
 import { talentPresentation, talentRows } from './talents.ts'
 import { orders, runeNames } from './orders.ts'
 import { Minimap } from './minimap.ts'
 import { telegraphFillOf } from './vendor/telegraph_look_core.ts'
-import { castContains, casts, distance, enemyName, floor, globalRecharge, initialSave, bridge, bridgeX, interruptible, isBoss, mira, strikeSpirit, validLog, Trek, type Enemy, type Intent, type Quest, type Skill, type TrekSave } from './world.ts'
+import { castContains, casts, distance, enemyName, floor, globalRecharge, initialSave, bridge, bridgeX, interruptible, isBoss, mira, strikeSpirit, validLog, yardCastTime, Trek, type Enemy, type Intent, type Quest, type Skill, type TrekSave } from './world.ts'
 
 function el<T extends HTMLElement = HTMLElement>(id: string) {
   return document.getElementById(id)! as T
@@ -28,6 +29,7 @@ function loadSave(): TrekSave {
   try {
     const value = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<TrekSave> | null
     if (value?.quest && progression.includes(value.quest) && (value.kit === undefined || isKit(value.kit)) && Array.isArray(value.lit) && value.lit.length === 3 &&
+      (value.lesson===undefined || [0,1,2,3].includes(value.lesson)) &&
       (value.field === undefined || validLog(value.field)) &&
       (value.hounds === undefined || Array.isArray(value.hounds) && value.hounds.every(id => typeof id === 'string')) &&
       (value.watchKills === undefined || Number.isInteger(value.watchKills) && value.watchKills >= 0 && value.watchKills <= 2) &&
@@ -46,22 +48,179 @@ function store(save: TrekSave) {
 }
 
 el('game-version').textContent = 'v'+version
-const startLabel = start.textContent
-start.disabled = true
-start.textContent = 'Loading models…'
-void loadArtwork().then(art => {
-  const view = new SceneView(canvas, art, { amberFord: true })
-  start.textContent = startLabel
-  start.disabled = false
-  boot(view)
-}).catch(error => {
-  console.error(error)
-  start.disabled = true
-  start.textContent = 'Could not load the scene'
-  title.querySelector('.pitch')!.textContent = 'Reload the page in a browser that supports WebGL 2.'
-})
+const initialEntry=loadSave()
+if(initialEntry.kit&&initialEntry.quest!=='dawn')start.textContent='Resume watch'
+const entryButtons = [start,el<HTMLButtonElement>('practice'),el<HTMLButtonElement>('class-trial')]
+const loading = el('world-loading')
+const progress = el<HTMLProgressElement>('load-progress')
+const loadStatus = el('load-status')
+function initialHelp() {
+  dialogContent.innerHTML=`
+    <h2 id="dialog-title">Controls</h2>
+    <dl class="keylist">
+      <dt><kbd>WASD</kbd></dt><dd>Move</dd>
+      <dt><kbd>Space</kbd></dt><dd>Jump</dd>
+      <dt><kbd>Tab</kbd></dt><dd>Select a target</dd>
+      <dt><kbd>1</kbd> <kbd>F</kbd></dt><dd>Toggle auto-attack or attack once</dd>
+      <dt><kbd>4</kbd></dt><dd>Roll</dd>
+    </dl>
+    <p>Hover a skill or long-press it on touch to see its range and cost.</p>`
+  dialog.showModal()
+}
+el('title-help').addEventListener('click',initialHelp)
+type Entry = 'play'|'practice'|'class-trial'
+type EntryHandler = (entry:Entry,kit?:Kit)=>void
+let gameLoad:Promise<SceneView>|undefined
+let launchIntent=0
+let startupStatus=''
+function setStartupStatus(message:string){
+  startupStatus=message
+  loadStatus.textContent=message
+  const label=document.getElementById('roster-loading')
+  if(label)label.textContent=message
+}
 
-function boot(view: SceneView) {
+function prepareWorld(){
+  if(!gameLoad){
+    loading.hidden=false
+    setStartupStatus('Preparing Amber Ford…')
+    gameLoad=Promise.all([import('./scene.ts'),import('./artwork.ts')]).then(async ([{SceneView},{loadArtwork}])=>{
+      const art=await loadArtwork((loaded,total,stage)=>{
+        progress.max=total
+        progress.value=loaded
+        setStartupStatus(stage+' · '+loaded+' / '+total)
+      },true)
+      const view=new SceneView(canvas,art,{amberFord:true})
+      loading.hidden=true
+      setStartupStatus('World ready')
+      return view
+    }).catch(error=>{
+      gameLoad=undefined
+      setStartupStatus('Could not load Amber Ford. Try again.')
+      throw error
+    })
+  }
+  return gameLoad
+}
+
+function needsClass(entry:Entry){
+  const save=loadSave()
+  return entry!=='play' || save.quest==='meet'&&!save.kit || save.quest==='dawn'
+}
+
+let closeRoster:(()=>void)|undefined
+function openRoster(current:Kit|undefined,trial:boolean,onChoose:(kit:Kit)=>void,preparing=false){
+  closeRoster?.()
+  const signals=new AbortController()
+  const {signal}=signals
+  dialog.removeAttribute('data-upgrade')
+  dialogContent.innerHTML=`
+    <header class="upgrade-heading"><h2 id="dialog-title">Choose a class</h2>
+      ${trial?'<p>Interrupt Ash Mend, then cross the bridge to face the Warden.</p>':''}</header>
+    <div class="class-roster">
+      <div class="class-portrait">
+        <canvas width="410" height="420" aria-label="Live character preview"></canvas>
+        <div class="class-orbit">
+          <button type="button" class="quiet" data-turn="-1" aria-label="Rotate left">↶</button>
+          <button type="button" class="quiet" data-turn="1" aria-label="Rotate right">↷</button>
+        </div>
+      </div>
+      <div class="class-options">
+        <div class="class-tabs" role="group" aria-label="Class">
+          ${Object.entries(kits).map(([kit, info])=>`<button type="button" class="quiet" data-preview-kit="${kit}">${info.name}</button>`).join('')}
+        </div>
+        <div class="class-copy" aria-live="polite">
+          <h3 id="class-name"></h3><span id="class-weapon"></span>
+          <p id="class-blurb"></p><ul id="class-moves"></ul>
+          <small id="roster-loading" role="status">${preparing?startupStatus:''}</small>
+        </div>
+        <div class="dialog-actions"><button type="button" class="primary" id="confirm-class"></button><button type="button" class="quiet" data-roster-back>Back</button></div>
+      </div>
+    </div>`
+  const portrait=dialogContent.querySelector('canvas')!
+  const confirm=el<HTMLButtonElement>('confirm-class')
+  let selected=current??'guardian'
+  let preview:ReturnType<typeof import('./roster_preview.ts')['createRosterPreview']>|undefined
+  function select(kit:Kit){
+    selected=kit
+    const info=kits[kit],moves=classAbilities[kit]
+    dialogContent.querySelectorAll<HTMLButtonElement>('[data-preview-kit]').forEach(button=>
+      button.setAttribute('aria-pressed',String(button.dataset.previewKit===kit)))
+    el('class-name').textContent=info.name
+    el('class-weapon').textContent=info.weapon+' · '+info.range+' m basic attack'
+    el('class-blurb').textContent=info.blurb
+    el('class-moves').innerHTML=[moves.seal,moves.tactic,moves.power].map(id=>
+      '<li><img class="ability-icon" width="36" height="36" alt="" src="'+abilityIcon(id)+'"><strong>'+abilities[id].name+'</strong><span>'+abilities[id].hint+'</span></li>').join('')
+    confirm.dataset.kit=kit
+    confirm.textContent='Play '+info.name
+    void preview?.select(kit).catch(()=>{if(!signal.aborted)portrait.setAttribute('aria-label','Character preview unavailable')})
+  }
+  function cleanup(){
+    signals.abort()
+    preview?.dispose()
+    closeRoster=undefined
+  }
+  closeRoster=cleanup
+  dialog.addEventListener('close',()=>{if(!dialog.open)cleanup()},{signal})
+  dialogContent.addEventListener('click',event=>{
+    if(!(event.target instanceof Element))return
+    const kit=event.target.closest<HTMLButtonElement>('[data-preview-kit]')?.dataset.previewKit
+    if(isKit(kit)){select(kit);return}
+    const turn=event.target.closest<HTMLButtonElement>('[data-turn]')?.dataset.turn
+    if(turn){preview?.turn(Number(turn));return}
+    if(event.target.closest('[data-roster-back]')){dialog.close();return}
+    if(event.target.closest('#confirm-class'))onChoose(selected)
+  },{signal})
+  select(selected)
+  if(!dialog.open)dialog.showModal()
+  dialogContent.querySelector<HTMLButtonElement>('[data-preview-kit]')?.focus()
+  void import('./roster_preview.ts').then(({createRosterPreview})=>{
+    if(signal.aborted)return
+    preview=createRosterPreview(portrait)
+    select(selected)
+  }).catch(()=>{if(!signal.aborted)portrait.setAttribute('aria-label','Character preview unavailable')})
+  return {signal,confirm,cleanup}
+}
+
+function enter(event: MouseEvent) {
+  const entry=(event.currentTarget as HTMLButtonElement).id as Entry
+  const token=++launchIntent
+  async function finish(kit?:Kit,signal?:AbortSignal,confirm?:HTMLButtonElement){
+    if(confirm)confirm.disabled=true
+    else entryButtons.forEach(button=>button.disabled=true)
+    try{
+      const view=await prepareWorld()
+      if(token!==launchIntent||signal?.aborted||signal&&!dialog.open)return
+      const avatarKit=kit??(entry==='play'?loadSave().kit:undefined)
+      if(avatarKit){
+        setStartupStatus('Preparing '+kits[avatarKit].name+'…')
+        await view.prepareClass(avatarKit)
+      }
+      if(token!==launchIntent||signal?.aborted||signal&&!dialog.open)return
+      closeRoster?.()
+      entryButtons.forEach(button=>button.removeEventListener('click',enter))
+      el('game').dataset.loaded='true'
+      el('title-help').removeEventListener('click',initialHelp)
+      boot(view)(entry,kit)
+    }catch(error){
+      if(token===launchIntent&&!signal?.aborted){
+        loading.hidden=false
+        setStartupStatus('Could not prepare the scene. Try again.')
+      }
+      console.error(error)
+    }finally{
+      if(confirm)confirm.disabled=false
+      else entryButtons.forEach(button=>button.disabled=false)
+    }
+  }
+  if(needsClass(entry)){
+    const roster=openRoster(undefined,entry==='class-trial',kit=>{void finish(kit,roster.signal,roster.confirm)},true)
+    void prepareWorld().catch(()=>{})
+  }else void finish()
+}
+entryButtons.forEach(item=>item.addEventListener('click',enter))
+
+function boot(view: SceneView):EntryHandler {
   const touch = matchMedia('(pointer: coarse)')
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const tags = el('tags')
@@ -78,6 +237,8 @@ function boot(view: SceneView) {
   const xp = el('xp-label')
   const bossHud = el('boss-hud')
   const minimap = new Minimap(el<HTMLCanvasElement>('minimap'))
+  const playerCast = el('player-cast')
+  const abilityState = el('ability-state')
   const castWarning = el('cast-warning')
   const castName = el('cast-name')
   const castTime = el('cast-time')
@@ -94,7 +255,7 @@ function boot(view: SceneView) {
   const touchMove = { x: 0, z: 0 }
   const keys = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight'])
   const buttons: Record<string, Skill> = {
-    KeyF: 'strike', Digit2: 'seal', Digit3: 'heal', Digit4: 'roll', Digit5: 'tactic', Space: 'roll',
+    KeyF: 'strike', Digit2: 'seal', Digit3: 'heal', Digit4: 'roll', Digit5: 'tactic', Digit6:'technique', Digit7:'power', Digit8:'utility',
   }
   const formatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 })
   let stickId: number | null = null
@@ -103,13 +264,14 @@ function boot(view: SceneView) {
   let campaign = new Trek(initialSave,view.obstacles)
   let inGame = false
   let training = false
-  let chooseKit: ((kit: Kit) => void) | undefined
+  let classTrial = false
   let dialogType = ''
   let auto = false
   let selection: string | undefined
   let pointerTravel = 0
   let nextSkill: Skill | undefined
   let interact = false
+  let jump = false
   let cycle = false
   let lastSave = campaign.checkpoint
   let lastQuest: string | undefined
@@ -118,6 +280,52 @@ function boot(view: SceneView) {
   let audio: AudioContext | undefined
   const heard = new WeakSet<object>()
   const heardCasts = new WeakSet<Intent>()
+
+  const tooltip=el('skill-tooltip')
+  let inspected: typeof slots[number]|undefined
+  let holdTimer=0
+  let held: HTMLButtonElement|undefined
+  function updateTooltip(slot?: typeof slots[number]) {
+    const old=inspected
+    old?.button.removeAttribute('aria-describedby')
+    inspected=slot?.button.hidden?undefined:slot
+    tooltip.hidden=!inspected
+    if(!inspected) return
+    const {button,skill}=inspected
+    const fact=campaign.ability(skill)
+    const spec=fact?abilities[fact]:undefined
+    const range=campaign.skillRange(skill)
+    const area=fact==='frost' ? abilityAreas.frost : fact==='flare' ? abilityAreas.burst :
+      fact==='trap' ? abilityAreas.trap : fact==='banner' ? abilityAreas.banner : 0
+    const mode=range>0 ? (fact==='sweep' || !campaign.ranged && (skill==='strike'||skill==='seal'||fact==='counter')?'Melee':'Ranged') : 'Self'
+    el('tip-name').textContent=campaign.skillName(skill)
+    const image=el<HTMLImageElement>('tip-icon')
+    const icon=skillIcon(campaign.kit,skill,fact)
+    if(image.getAttribute('src')!==icon)image.src=icon
+    el('tip-rules').textContent=[
+      mode,range?range.toFixed(2).replace(/\.?0+$/,'')+' m range':'',area?area+' m radius':'',
+      spec && 'stationary' in spec ? spec.impact+' s cast' : spec ? 'Impact after '+spec.impact+' s' :
+        skill==='strike'?'Impact after 0.19 s':'Instant',
+      campaign.spiritCost(skill)?campaign.spiritCost(skill)+' Spirit':'',
+      campaign.recovery(skill)?formatter.format(campaign.recovery(skill))+' s cooldown':'',
+    ].filter(Boolean).join(' · ')
+    el('tip-detail').textContent=spec?.hint ?? (
+      skill==='strike'?`Toggle auto-attack with 1 or use F for one attack. A hit restores ${strikeSpirit} Spirit.`:
+      skill==='seal'?'Interrupt a vulnerable cast.':
+      skill==='heal'?`Restore up to ${campaign.stats.heal} health.`:
+      skill==='roll'?'Roll in the direction you are moving and briefly evade damage.':
+      campaign.kit==='scout'?'Slow a regular enemy for 3.2 s.':
+      campaign.unlocked('technique')?'Reduce frontal damage for 2.4 s. Catch an attack in the first 0.58 s to open Countercut.':'Reduce damage from frontal attacks for 2.4 s.')
+    el('tip-state').textContent=button.classList.contains('out-of-range')?'Target out of range':
+      button.classList.contains('low-spirit')?'Not enough Spirit':
+      button.classList.contains('needs-setup')?'Parry a frontal blow first':
+      campaign.cooldowns[skill]>0?'Ready in '+formatter.format(campaign.cooldowns[skill])+' s':''
+    button.setAttribute('aria-describedby',tooltip.id)
+    const anchor=button.getBoundingClientRect()
+    const width=tooltip.offsetWidth
+    tooltip.style.left=Math.max(8,Math.min(innerWidth-width-8,anchor.left+(anchor.width-width)/2))+'px'
+    tooltip.style.top=Math.max(8,anchor.top-tooltip.offsetHeight-9)+'px'
+  }
 
   function prepareSound() {
     if (silent) return
@@ -153,7 +361,8 @@ function boot(view: SceneView) {
     touchMove.x = touchMove.z = 0
     joystick.querySelector('i')!.style.transform = ''
     nextSkill = undefined
-    interact = false
+    interact = jump = false
+    updateTooltip()
     cycle = false
   }
 
@@ -165,6 +374,7 @@ function boot(view: SceneView) {
   function goHome() {
     inGame = false
     training = false
+    classTrial = false
     if (dialog.open) dialog.close()
     campaign = new Trek(initialSave,view.obstacles)
     view.reset()
@@ -182,24 +392,14 @@ function boot(view: SceneView) {
     release()
     const resume = saved.quest === 'clear' && saved.watchKills !== undefined ? {...saved,quest:'orders' as const} : saved
     campaign = new Trek(resume.quest === 'dawn' ? initialSave : resume,view.obstacles)
-    if (training) {
-      Object.assign(campaign.hero,{ x:bridgeX+5.9,z:bridge.max+3.7,yaw:Math.PI-.42 })
-      const trainee = (id: string,kind: Enemy['kind'],x: number,z: number,hp: number,hpMax: number): Enemy =>
-        ({ id,kind,x,z,hp,hpMax,yaw:.45,stagger:0,ready:1.6,casts:0,reaction:0,release:0 })
-      const hound = trainee('yard-hound','hound',bridgeX+2.6,bridge.max+2.1,36,64)
-      const caster = trainee('yard-caster','sentry',bridgeX+.7,bridge.max+1.15,78,78)
-      caster.intent = { kind:'mend',allyId:hound.id,time:3.4,yaw:Math.atan2(hound.x-caster.x,hound.z-caster.z) }
-      caster.mendReady = 5
-      campaign.enemies = [hound,caster]
-      campaign.selected = caster.id
-    }
+    if (classTrial) campaign.startClassTrial()
     saveCampaign(campaign.checkpoint)
     lastSave = campaign.checkpoint
     lastQuest = undefined
     hud.hidden = pause.hidden = false
     title.hidden = true
     view.reset()
-    if (training) view.yaw = .42
+    if (classTrial) view.yaw = .42
     updateHud()
     prepareSound()
     canvas.focus({preventScroll:true})
@@ -215,26 +415,23 @@ function boot(view: SceneView) {
     dialogContent.querySelector<HTMLButtonElement>('button')?.focus()
   }
 
-  function showKits(callback: (kit: Kit) => void, current?: Kit) {
-    chooseKit = callback
-    openPanel('kit', `
-      <header class="upgrade-heading"><h2 id="dialog-title">Choose your weapon</h2></header>
-      <div class="kit-cards">${Object.entries(kits).map(([kit, info])=>`
-        <button type="button" class="upgrade-card kit-card" data-kit="${kit}">
-          <span class="kit-art" aria-hidden="true"></span>
-          <strong>${info.name}</strong><span>${info.weapon} · ${info.range.toFixed(info.range < 4 ? 1 : 0)} m
-          ${kit === current ? ' · Equipped' : ''}</span><span>${info.blurb}</span>
-        </button>`).join('')}</div>
-      <div class="dialog-actions"><button type="button" class="quiet" data-command="close">Back</button></div>`)
+  function showKits(callback:(kit:Kit)=>void,current?:Kit,trial=false){
+    release()
+    dialogType='kit'
+    const roster=openRoster(current,trial,kit=>{
+      roster.cleanup()
+      callback(kit)
+    })
   }
 
-  function startYard(kit: Kit) {
+  function startYard(kit: Kit, trial = false) {
     training = true
-    bringBack({ ...initialSave,kit,quest:'warden',lit:[true,true,true],huntKills:3 })
+    classTrial = trial
+    bringBack(trial?{...initialSave,kit,quest:'warden',lit:[true,true,true],huntKills:3}:{...initialSave,kit,lesson:0})
   }
 
   function restartYard() {
-    showKits(startYard,campaign.kit)
+    showKits(kit=>startYard(kit,classTrial),campaign.kit,classTrial)
   }
 
   let pendingTalent = ''
@@ -274,6 +471,40 @@ function boot(view: SceneView) {
     else dialog.close()
   }
 
+  function showSpellbook(){
+    const kit=campaign.kit
+    if(!kit)return
+    const entries:Skill[]=['strike','tactic','seal','technique','power','utility','heal','roll']
+    openPanel('book',`
+      <h2 id="dialog-title" tabindex="-1">Skill book</h2>
+      <p class="book-class">${kits[kit].name} · Level ${campaign.level}</p>
+      <ul class="spell-list">${entries.map(skill=>{
+        const temporary=skill==='seal'&&campaign.inLesson&&campaign.level<2&&campaign.unlocked(skill)
+        const learned=campaign.unlocked(skill)
+        const level=campaign.unlockLevel(skill)
+        const id=campaign.ability(skill)??(skill==='seal'?classAbilities[kit].seal:undefined)
+        const spec=id&&abilities[id]
+        const name=campaign.skillName(skill)
+        const range=campaign.skillRange(skill)
+        const radius=id==='frost'?abilityAreas.frost:id==='flare'?abilityAreas.burst:
+          id==='trap'?abilityAreas.trap:id==='banner'?abilityAreas.banner:0
+        const info=[range?Number(range.toFixed(2))+' m range':'',radius?radius+' m radius':'',
+          campaign.spiritCost(skill)?campaign.spiritCost(skill)+' Spirit':'',
+          campaign.recovery(skill)?formatter.format(campaign.recovery(skill))+' s cooldown':'',
+          spec&&'stationary' in spec?spec.impact+' s cast':''].filter(Boolean).join(' · ')
+        const detail=spec?spec.hint:skill==='strike'?'Strike once with F or toggle auto-attack with 1.':
+          skill==='heal'?'Restore up to '+campaign.stats.heal+' health.':
+          skill==='roll'?'Evade briefly while rolling.':
+          kit==='scout'?'Slow a regular enemy for 3.2 s.':'Reduce damage from frontal attacks.'
+        return '<li class="spell-entry" data-learned="'+learned+'"><img class="ability-icon" width="40" height="40" alt="" src="'+skillIcon(kit,skill,id)+'"><strong>'+name+'</strong><span class="spell-state">'+
+          (temporary?'Yard practice · Unlocks at level 2':learned?'Learned':'Unlocks at level '+level)+
+          '</span><small>'+info+'</small><p>'+detail+'</p></li>'
+      }).join('')}</ul>
+      <div class="dialog-actions"><button type="button" class="quiet" data-command="close">Close</button></div>`)
+    el('dialog-title').focus({preventScroll:true})
+    dialog.scrollTop=0
+  }
+
   function help() {
     openPanel('help', `
       <h2 id="dialog-title">Controls</h2>
@@ -286,8 +517,15 @@ function boot(view: SceneView) {
         <dt><kbd>F</kbd></dt><dd>Attack once. Each hit restores ${strikeSpirit} Spirit, including hits from auto-attack</dd>
         ${campaign.unlocked('seal') ? '<dt><kbd>2</kbd></dt><dd>' + campaign.skillName('seal') + ' costs ' + campaign.spiritCost('seal') + ' Spirit and interrupts Mistcall or an enemy heal</dd>' : ''}
         <dt><kbd>3</kbd></dt><dd>Heal costs ${campaign.stats.healCost} Spirit</dd>
-        <dt><kbd>4</kbd> <kbd>Space</kbd></dt><dd>Roll to briefly evade damage</dd>
-        ${campaign.kit ? '<dt><kbd>5</kbd></dt><dd>'+campaign.skillName('tactic')+' · '+(campaign.kit==='scout' ? 'Slow a regular enemy for 3.2 s' : 'Reduce frontal damage for 2.4 s')+'</dd>' : ''}
+        <dt><kbd>4</kbd></dt><dd>Roll to briefly evade damage</dd>
+        <dt><kbd>P</kbd></dt><dd>Open your skill book</dd>
+        <dt><kbd>Space</kbd></dt><dd>Jump while moving or standing. Hold a skill on touch to read its tooltip.</dd>
+        ${classSlots.map((slot,index)=>{
+          if (!campaign.unlocked(slot)) return ''
+          const id=campaign.ability(slot)
+          const hint=id?abilities[id].hint:campaign.kit==='scout'?'Slow a regular enemy for 3.2 s.':'Reduce frontal damage for 2.4 s.'
+          return '<dt><kbd>'+(index+5)+'</kbd></dt><dd><strong>'+campaign.skillName(slot)+'</strong> · '+hint+'</dd>'
+        }).join('')}
       </dl>
       <p>Use the joystick to move. Tap an enemy to target it. Drag the scene to orbit.</p>
       <div class="dialog-actions"><button class="primary" data-command="close">Got it</button></div>`)
@@ -311,7 +549,7 @@ function boot(view: SceneView) {
       ${learned.length ? '<p class="learned"><strong>Upgrades</strong> · '+learned.join(', ')+'</p>' : ''}
       <div class="dialog-actions"><button class="primary" data-command="close">Resume</button>
       <button class="quiet" data-command="help">Controls</button>
-      ${training || campaign.canEquip ? '<button class="quiet" data-command="equip">'+(training?'Restart training':'Change weapon')+'</button>' : ''}
+      ${training || campaign.canEquip ? '<button class="quiet" data-command="equip">'+(classTrial?'Restart class trial':training?'Restart training':'Change weapon')+'</button>' : ''}
       <button class="text-button" data-command="home">Main menu</button></div>`)
   }
 
@@ -319,7 +557,7 @@ function boot(view: SceneView) {
     if (training) {
       inGame = false
       openPanel('end',`
-        <h2 id="dialog-title">${campaign.fallen ? 'Training ended' : 'Yard cleared'}</h2>
+        <h2 id="dialog-title">${campaign.fallen ? 'Training ended' : classTrial ? 'Trial complete' : 'Yard cleared'}</h2>
         <div class="dialog-actions"><button class="primary" data-command="equip">Train again</button>
         <button class="text-button" data-command="home">Main menu</button></div>`)
       return
@@ -348,8 +586,6 @@ function boot(view: SceneView) {
       else { saveCampaign(campaign.checkpoint); dialog.close(); updateHud() }
       return
     }
-    const kit = event.target.closest<HTMLButtonElement>('[data-kit]')?.dataset.kit
-    if (isKit(kit) && dialogType === 'kit') { chooseKit?.(kit); return }
     const option = event.target.closest<HTMLButtonElement>('[data-talent]')?.dataset.talent
     if (option) { previewTalent(option); return }
     const command = event.target.closest<HTMLButtonElement>('[data-command]')?.dataset.command
@@ -387,16 +623,20 @@ function boot(view: SceneView) {
   el('home').addEventListener('click', goHome)
   el('title-help').addEventListener('click', help)
   el('help').addEventListener('click', help)
+  el('spellbook').addEventListener('click',showSpellbook)
   pause.addEventListener('click', showPause)
-  start.addEventListener('click', () => {
-    const saved = loadSave()
-    if ((saved.quest === 'meet' && !saved.kit) || saved.quest === 'dawn') {
-      showKits(kit=>bringBack({ ...initialSave,kit }))
-    } else bringBack(saved)
-  })
-  const practice = el<HTMLButtonElement>('practice')
-  practice.disabled = false
-  practice.addEventListener('click',restartYard)
+  function startEntry(entry:Entry,kit?:Kit){
+    if(entry!=='play'){
+      if(kit)startYard(kit,entry==='class-trial')
+      else showKits(chosen=>startYard(chosen,entry==='class-trial'),undefined,entry==='class-trial')
+      return
+    }
+    const saved=loadSave()
+    if(kit)bringBack({...initialSave,kit,lesson:0})
+    else if(needsClass('play'))showKits(chosen=>bringBack({...initialSave,kit:chosen,lesson:0}))
+    else bringBack(saved)
+  }
+  entryButtons.forEach(button=>button.addEventListener('click',()=>startEntry(button.id as Entry)))
   sound.addEventListener('click', event => {
     silent = !silent
     sound.setAttribute('aria-pressed', String(!silent))
@@ -404,9 +644,28 @@ function boot(view: SceneView) {
     playSound(270,420)
     if (inGame && event.detail > 0) canvas.focus({preventScroll:true})
   })
+  el('touch-jump').addEventListener('click',()=>{jump=true})
   el('touch-use').addEventListener('click', () => { interact = true })
-  for (const {button,skill} of slots) {
+  for (const slot of slots) {
+    const {button,skill}=slot
+    button.addEventListener('pointerenter',event=>{if(event.pointerType!=='touch')updateTooltip(slot)})
+    button.addEventListener('pointerleave',event=>{
+      if(event.pointerType!=='touch' && !button.matches(':focus-visible'))updateTooltip()
+    })
+    button.addEventListener('focus',()=>{if(button.matches(':focus-visible'))updateTooltip(slot)})
+    button.addEventListener('blur',()=>updateTooltip())
+    button.addEventListener('pointerdown',event=>{
+      held=undefined
+      if(event.pointerType!=='touch') return
+      clearTimeout(holdTimer)
+      holdTimer=window.setTimeout(()=>{held=button;updateTooltip(slot)},430)
+    })
+    button.addEventListener('pointerup',()=>clearTimeout(holdTimer))
+    button.addEventListener('pointercancel',()=>clearTimeout(holdTimer))
+    button.addEventListener('contextmenu',event=>event.preventDefault())
     button.addEventListener('click', event => {
+      if(held===button){held=undefined;return}
+      if(touch.matches)updateTooltip()
       if (!inGame || dialog.open) return
       if (skill === 'strike') auto = true
       else nextSkill = skill
@@ -414,11 +673,22 @@ function boot(view: SceneView) {
     })
   }
 
+  addEventListener('pointerdown',event=>{
+    if(event.target instanceof Element && !event.target.closest('.action-bar'))updateTooltip()
+  })
   addEventListener('keydown', event => {
+    if (event.code==='Escape' && inspected) { updateTooltip(); return }
+    if(event.code==='KeyP'&&dialog.open&&dialogType==='book'){
+      event.preventDefault()
+      if(!event.repeat)dialog.close()
+      return
+    }
     if (!inGame || dialog.open || event.ctrlKey || event.altKey || event.metaKey) return
     const {code} = event
+    if(code==='KeyP'){event.preventDefault();if(!event.repeat)showSpellbook();return}
     if (code === 'Escape') { event.preventDefault(); showPause(); return }
     if (code === 'Space' && event.target instanceof HTMLButtonElement) return
+    if (code === 'Space') { event.preventDefault(); if (!event.repeat) jump=true; return }
     if (!keys.has(code) && !buttons[code] && !['KeyE','KeyT','KeyR','Tab','Digit1'].includes(code)) return
     if (code === 'Tab' && (event.shiftKey || document.activeElement !== canvas)) return
     event.preventDefault()
@@ -499,20 +769,28 @@ function boot(view: SceneView) {
 
   function updateHud() {
     const h = campaign.hero
-    const fieldTitle = training ? 'Training at the ford' : campaign.fieldTitle
+    const fieldTitle = classTrial ? campaign.trialStage===1 ? 'Break the Ash Mend' : 'Defeat the Shoal Warden' :
+      campaign.fieldTitle
     const nameLabel = campaign.loadout?.name ?? 'Ranger'
     el('kit-name').textContent = nameLabel
     hud.dataset.kit = campaign.kit ?? ''
+    hud.toggleAttribute('data-trial',classTrial)
     if (lastQuest !== fieldTitle) {
       const name=fieldTitle
       questTitle.textContent=name
-      count.textContent=training ? 'Training' : campaign.quest==='orders' ? campaign.order.title+' · '+(campaign.field.job+1)+' / '+campaign.order.jobs.length : 'Chapter '+campaign.chapter+' / '+(2+orders.length)
+      count.textContent=campaign.inLesson ? 'Lesson '+((campaign.lesson??0)+1)+' / 3' : classTrial ? 'Trial '+campaign.trialStage+' / 2' : training ? 'Training' : campaign.quest==='orders' ? campaign.order.title+' · '+(campaign.field.job+1)+' / '+campaign.order.jobs.length : 'Chapter '+campaign.chapter+' / '+(2+orders.length)
       el('announce').textContent=name
       lastQuest=name
     }
-    el('zone').textContent = campaign.zone
-    const detail=training ? 'Interrupt the caster, then try your technique against the hound. Pause to replay with another weapon.' : campaign.hint
-    description.textContent=touch.matches?detail.replace('press E','tap Interact'):detail
+    el('zone').textContent = campaign.inLesson?'Amber Ford Yard':campaign.zone
+    el('spellbook').hidden=!campaign.kit
+    const detail=classTrial ? campaign.trialStage===1 ?
+      'Stop the caster and defeat both foes. Use 5–8 to chain your class abilities.' :
+      'Cross the bridge. The Warden summons help when its health falls below half.' :
+      campaign.hint
+    description.textContent=touch.matches?detail.replace('press E','tap Interact')
+      .replace('Press F for one attack or toggle auto-attack with 1.','Tap Attack to toggle auto-attack.')
+      .replace(' (2). Hover the skill to check its range.','. Hold the skill to check its range.'):detail
     el('level').textContent=String(campaign.level)
     xp.textContent=campaign.xp+(campaign.nextXp ? ' / '+campaign.nextXp : '')+' XP'
     const defense = el('defense-progress')
@@ -554,9 +832,9 @@ function boot(view: SceneView) {
     if (cast) {
       const spec = casts[cast.kind]
       castWarning.dataset.threat = interruptible(cast.kind) ? 'interrupt' : 'danger'
-      castName.textContent = spec.label
+      castName.textContent = caster.dummy===1?'Rune Charge':spec.label
       castTime.textContent = formatter.format(Math.ceil(cast.time * 10) / 10) + ' s'
-      meter(castProgress, telegraphFillOf(cast.time, spec.seconds))
+      meter(castProgress, telegraphFillOf(cast.time,caster.dummy===1?yardCastTime:spec.seconds))
       const canSeal = interruptible(cast.kind) && campaign.canInterrupt(caster)
       if (canSeal && caster === (campaign.target ?? campaign.enemiesAlive.slice().sort((a,b)=>distance(h,a)-distance(h,b))[0])) {
         castResponse.textContent = 'Interrupt with '+campaign.skillName('seal')+(touch.matches?'':' · 2')
@@ -566,6 +844,24 @@ function boot(view: SceneView) {
       else if (cast.kind === 'mist' || cast.kind === 'jab') castResponse.textContent = 'Leave the circle'
       else castResponse.textContent = cast.kind === 'arc' ? 'Step out of the arc' : 'Sidestep the line'
     }
+    const playerAction = campaign.action
+    const ability = playerAction?.ability && abilities[playerAction.ability]
+    const preparing = !!ability && !!playerAction && playerAction.age<ability.impact
+    playerCast.hidden=!preparing
+    if(preparing) {
+      playerCast.querySelector('span')!.textContent=ability.name
+      playerCast.querySelector<HTMLElement>('i')!.style.transform='scaleX('+playerAction.age/ability.impact+')'
+    }
+    const targetCondition=campaign.target?.frozen?'Frozen':campaign.target?.rooted?'Rooted':
+      campaign.target?.frosted?'Chilled':campaign.target?.snared?'Slowed':''
+    const combatState = targetCondition ? targetCondition+' · '+(campaign.target?.title??enemyName[campaign.target!.kind]) :
+      campaign.ward>0 && campaign.wardCapacity>0 ? 'Ward · '+campaign.wardCapacity+' absorption' : campaign.riposte > 0 ? 'Countercut ready · '+Math.ceil(campaign.riposte)+' s' :
+      campaign.parry > 0 ? 'Parry window' : campaign.target?.marked ? 'Sighting Mark · '+Math.ceil(campaign.target.marked)+' s' :
+      campaign.target?.exposed ? 'Target exposed · '+Math.ceil(campaign.target.exposed)+' s' :
+      campaign.trap ? campaign.trap.arm>0 ? 'Trap arming' : 'Trap armed · '+Math.ceil(campaign.trap.ttl)+' s' :
+      campaign.banner ? 'Stand Fast · '+Math.ceil(campaign.banner.ttl)+' s' : ''
+    abilityState.hidden=!combatState
+    if(combatState!==abilityState.textContent) abilityState.textContent=combatState
     minimap.draw(campaign, goal)
     for (const {button,skill,label,timer} of slots) {
       const learned = campaign.unlocked(skill)
@@ -574,6 +870,14 @@ function boot(view: SceneView) {
       const time = campaign.cooldowns[skill]
       const shared = campaign.usesGlobal(skill) ? campaign.gcd : 0
       const skillName = campaign.skillName(skill)
+      const id = campaign.ability(skill)
+      const range = campaign.skillRange(skill)
+      const art='url("'+skillIcon(campaign.kit,skill,id)+'")'
+      if(button.style.getPropertyValue('--skill-art')!==art)button.style.setProperty('--skill-art',art)
+      const waiting = id==='counter' && campaign.riposte<=0
+      button.classList.toggle('needs-setup',waiting)
+      if(id) button.dataset.ability=id
+      else delete button.dataset.ability
       label.textContent = skillName
       button.setAttribute('aria-label',skill === 'strike' ? 'Auto-attack · '+skillName : skillName)
       const cost = campaign.spiritCost(skill)
@@ -584,16 +888,16 @@ function boot(view: SceneView) {
         button.setAttribute('aria-description', cost + ' Spirit' + (short ? '. Not enough Spirit.' : ''))
       }
       button.classList.toggle('low-spirit',short)
-      if (cost) button.title = skillName + ' · ' + cost + ' Spirit' + (short ? '. Land a weapon hit to regain Spirit.' : '')
       const personal = time > 0
       button.classList.toggle('recharging', personal || shared > 0)
       button.classList.toggle('global-cooldown', !personal && shared > 0)
-      button.classList.toggle('out-of-range', skill === 'seal' && !!campaign.target && distance(h,campaign.target) > campaign.interruptRange)
+      button.classList.toggle('out-of-range', range>0 && !!campaign.target && distance(h,campaign.target)>range)
       if (skill === 'strike') button.setAttribute('aria-pressed', String(campaign.autoAttacking))
-      timer.hidden = !personal && !short
-      timer.textContent = personal ? formatter.format(Math.ceil(time * 10) / 10) : short ? 'Low Spirit' : ''
+      timer.hidden = !personal && !short && !waiting
+      timer.textContent = personal ? formatter.format(Math.ceil(time * 10) / 10) : short ? 'Low Spirit' : waiting ? 'Parry' : ''
       button.style.setProperty('--remaining', (personal ? time / campaign.recovery(skill) : shared / globalRecharge) * 100 + '%')
     }
+    if(inspected) updateTooltip(inspected)
   }
 
   function place(tag: HTMLElement, x: number, y: number, z: number) {
@@ -622,7 +926,12 @@ function boot(view: SceneView) {
         enemyTags.set(enemy.id,tag)
       }
       seen.add(enemy.id)
-      tag.querySelector('span')!.textContent = enemy.intent?.kind === 'mend' ? 'Ash caster · Mending an ally' : enemy.title ?? enemyName[enemy.kind]
+      tag.querySelector('span')!.textContent = enemy.intent?.kind === 'mend' ? (enemy.dummy!==undefined?'Rune Target · Charging':'Ash caster · Mending an ally') : enemy.title ?? enemyName[enemy.kind]
+      const condition=enemy.frozen?'Frozen':enemy.rooted?'Rooted':enemy.frosted?'Chilled':enemy.snared?'Slowed':''
+      const status=tag.querySelector('small')??tag.appendChild(document.createElement('small'))
+      status.hidden=!condition
+      if(status.textContent!==condition)status.textContent=condition
+      tag.dataset.condition=condition.toLowerCase()
       tag.classList.toggle('target',campaign.selected===enemy.id)
       tag.hidden=!place(tag,enemy.x,floor(enemy.x,enemy.z)+(isBoss(enemy.kind)?2.94:enemy.kind==='sentry'?2.2:1.36),enemy.z)
       meter(tag.querySelector('i')!,enemy.hp/enemy.hpMax)
@@ -655,24 +964,33 @@ function boot(view: SceneView) {
     strike: [150,68,.13], seal: [378,642,.23], light: [335,525,.37],
     mend: [247,494,.24], heal: [281,540,.26], hurt: [93,44,.17], miss: [136,78,.10],
     shot: [690,350,.1], brace: [210,318,.15], snare: [174,222,.22],
+    counter:[195,485,.19], sweep:[178,73,.24], heavy:[690,168,.23], mark:[430,722,.13],
+    trap:[201,385,.21], banner:[298,491,.31], retreat:[425,172,.2], siphon:[641,275,.37], frost:[760,300,.25], cinder:[220,90,.32],
     break: [760,220,.29], roll: [126,71,.16],
   }
   refreshTitle()
+  let pausedFrameDrawn=false
+  addEventListener('resize',()=>{pausedFrameDrawn=false})
   let last = performance.now()
   function frame(now:number){
     const dt=Math.min(.05,Math.max(0,(now-last)/1000))
     last=now
     const active=inGame&&!dialog.open&&!document.hidden
-    if(active){
+    const modelsReady=!active || view.readyFor(campaign)
+    if(!modelsReady){
+      notice.hidden=false
+      notice.textContent='Preparing scene resources…'
+    }
+    if(active && modelsReady){
       const screenX=Number(pressed.has('KeyD')||pressed.has('ArrowRight'))-Number(pressed.has('KeyA')||pressed.has('ArrowLeft'))+touchMove.x
       const screenZ=Number(pressed.has('KeyS')||pressed.has('ArrowDown'))-Number(pressed.has('KeyW')||pressed.has('ArrowUp'))+touchMove.z
       const movement=view.move(screenX,screenZ)
       const visible = cycle || auto ? view.visibleEnemies(campaign) : undefined
-      campaign.step(dt,{...movement,skill:nextSkill??(pressed.has('KeyF')?'strike':undefined),
-        interact,cycle,visible,select:selection,auto,facing:view.yaw+Math.PI})
+      campaign.step(dt,{...movement,skill:nextSkill,
+        interact,cycle,visible,select:selection,auto,jump,facing:view.yaw+Math.PI})
       nextSkill=undefined
       selection=undefined
-      interact=cycle=auto=false
+      interact=cycle=auto=jump=false
       if(lastSave!==campaign.checkpoint){
         lastSave=campaign.checkpoint
         saveCampaign(lastSave)
@@ -690,15 +1008,17 @@ function boot(view: SceneView) {
         else playSound(182, 139, .13)
       }
       if(now>=nextHudAt){updateHud();nextHudAt=now+63}
-      if(campaign.fallen||campaign.quest==='clear'||campaign.quest==='dawn'||training&&!campaign.enemiesAlive.length)end()
+      if(campaign.fallen||campaign.quest==='clear'||campaign.quest==='dawn'||training&&!classTrial&&campaign.lesson===3 || classTrial&&!campaign.enemiesAlive.length)end()
       else if(campaign.cipherOpen) showCipher()
       else if(!training && campaign.upgrade) pickUpgrade()
     }
-    if(!document.hidden){
+    if(!document.hidden && (!dialog.open || !pausedFrameDrawn)){
       view.draw(campaign,dialog.open?0:dt,!title.hidden)
       if(!hud.hidden)drawTags()
+      pausedFrameDrawn=dialog.open
     }
     requestAnimationFrame(frame)
   }
   requestAnimationFrame(frame)
+  return startEntry
 }

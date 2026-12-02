@@ -7,7 +7,6 @@
   <meta name="description" content="A third-person browser RPG. Take the watch, light the beacons, and open the crossing.">
   <title>Crossing Watch</title>
   <link rel="icon" href="./dozor.png" type="image/png">
-  <link rel="preload" href="/src/art/kit-abilities.webp" as="image">
 </head>
 <body>
   <div id="game">
@@ -26,7 +25,8 @@
         <h1>Crossing<br>Watch</h1>
         <p class="pitch">The road fell silent at dusk. Find the ranger<br>and learn why no one crosses the bridge.</p>
         <button id="play" class="primary">Take the trail</button>
-        <button id="practice" class="text-button" disabled>Training yard</button> <button id="title-help" class="text-button">Controls</button> <a class="text-button" href="./onepage.html">About the game</a>
+        <button id="practice" class="text-button">Training yard</button> <button id="class-trial" class="text-button">Class trial</button> <button id="title-help" class="text-button">Controls</button> <a class="text-button" href="./onepage.html">About the game</a>
+        <div id="world-loading" class="world-loading" hidden><label for="load-progress" id="load-status" role="status">Preparing Amber Ford</label><progress id="load-progress"></progress></div>
         <small id="game-version" class="game-version"></small>
       </div>
     </main>
@@ -61,19 +61,32 @@
         <p id="cast-response"></p>
       </div>
       <div class="action-deck">
+        <p id="ability-state" class="ability-state" hidden></p>
+        <div id="player-cast" class="player-cast" hidden><span></span><i></i></div>
         <div class="action-bar" role="group" aria-label="Abilities">
           <button data-skill="strike" class="skill" aria-label="Auto-attack" aria-pressed="false"><kbd aria-hidden="true">1</kbd><span class="skill-name">Attack</span><span class="timer" aria-hidden="true" hidden></span></button>
           <button data-skill="seal" class="skill" aria-label="Seal" hidden><kbd aria-hidden="true">2</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Seal</span><span class="timer" aria-hidden="true" hidden></span></button>
           <button data-skill="heal" class="skill" aria-label="Heal"><kbd aria-hidden="true">3</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Heal</span><span class="timer" aria-hidden="true" hidden></span></button>
           <button data-skill="roll" class="skill" aria-label="Roll"><kbd aria-hidden="true">4</kbd><span class="skill-name">Roll</span><span class="timer" aria-hidden="true" hidden></span></button>
           <button data-skill="tactic" class="skill" aria-label="Technique" hidden><kbd aria-hidden="true">5</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Technique</span><span class="timer" aria-hidden="true" hidden></span></button>
+          <button data-skill="technique" class="skill" aria-label="Technique" hidden><kbd aria-hidden="true">6</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Technique</span><span class="timer" aria-hidden="true" hidden></span></button>
+          <button data-skill="power" class="skill" aria-label="Power" hidden><kbd aria-hidden="true">7</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Power</span><span class="timer" aria-hidden="true" hidden></span></button>
+          <button data-skill="utility" class="skill" aria-label="Utility" hidden><kbd aria-hidden="true">8</kbd><small class="cost" aria-hidden="true"></small><span class="skill-name">Utility</span><span class="timer" aria-hidden="true" hidden></span></button>
         </div>
         <p class="input-hint">WASD move <span>·</span> RMB orbit <span>·</span> E interact <span>·</span> Tab target</p>
       </div>
       <div id="joystick" class="joystick" aria-label="Movement"><i></i></div>
+      <button id="touch-jump" class="quiet touch-jump">Jump</button>
       <button id="touch-use" class="quiet touch-use">Interact</button>
+      <button id="spellbook" class="quiet spellbook" hidden>Skill book <kbd>P</kbd></button>
       <button id="help" class="quiet help">Controls</button>
     </div>
+    <aside id="skill-tooltip" class="skill-tooltip" role="tooltip" hidden>
+      <div class="tip-heading"><img class="ability-icon" id="tip-icon" width="32" height="32" alt=""><strong id="tip-name"></strong></div>
+      <div id="tip-rules"></div>
+      <p id="tip-detail"></p>
+      <small id="tip-state"></small>
+    </aside>
     <dialog id="dialog" aria-labelledby="dialog-title"><form method="dialog"><button class="quiet close" aria-label="Close">×</button></form><div id="dialog-content"></div></dialog>
     <div id="announce" class="sr-only" role="status"></div>
   </div>

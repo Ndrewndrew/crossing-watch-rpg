@@ -1,17 +1,24 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import { AbilityAnimation } from './ability_animation.ts'
+import { abilities } from './abilities.ts'
+import type { Kit } from './combat_kits.ts'
+import { ClassAvatar, loadClassAvatar } from './class_avatar.ts'
+import { HeroRig, rigMotion } from './hero_rig.ts'
+import { IceBinding } from './ice_binding.ts'
+import { AbilityFields } from './ability_fields.ts'
 import { orders, posts } from './orders.ts'
 import { mountCasterStaff, mountEquipment } from './equipment.ts'
 import { amberBanks } from './amber_banks.ts'
 import { GroundWarning } from './telegraph.ts'
-import { ArrowEffects, CombatEffects, StaffTrail } from './combat_fx.ts'
+import { ArrowEffects, CombatEffects, StaffTrail, CastSignal } from './combat_fx.ts'
 import { telegraphFillOf } from './vendor/telegraph_look_core.ts'
 import { fbm2, hash2 } from './vendor/terrain_noise.ts'
-import { Actor, FoliageWind, obstacleProfile, placeModels, type Artwork, type Model, type Placement } from './artwork.ts'
+import { Actor, FoliageWind, loadSentinel, obstacleProfile, placeModels, type Artwork, type Model, type Placement } from './artwork.ts'
 import { shadowTexelWorldSize, snapShadowAnchor } from './vendor/shadow_texel_snap_core.ts'
 import turfUrl from './art/turf.webp'
 import trailUrl from './art/trail.webp'
-import { anchorSites, banksideTrees, beacons, bridge, bridgeHeight, bridgeX, actionLength, strikeContact, casts, distance, floor, ground, isBoss, mira, passSite, river, roadX, sentinelSite, terrainGrid, wardenSite, watchSite, type Enemy, type Point, type Trek } from './world.ts'
+import { anchorSites, banksideTrees, beacons, bridge, bridgeHeight, bridgeX, jumpDuration, actionLength, strikeContact, casts, distance, floor, ground, isBoss, mira, passSite, river, roadX, sentinelSite, terrainGrid, wardenSite, watchSite, yardCastTime, yardCenter, type Enemy, type Point, type Trek } from './world.ts'
 import { clearCameraFraction, type CameraObstacle } from './camera_clearance.ts'
 import { createCameraBoom, stepCameraBoom } from './vendor/camera_boom_core.ts'
 
@@ -38,10 +45,11 @@ const plane = new T.PlaneGeometry(1, 1)
 const oct = new T.OctahedronGeometry(.55)
 const mendThread = new T.CylinderGeometry(.024,.024,1,6)
 const snareGlow = new T.MeshBasicMaterial({color:0x90b86c,transparent:true,opacity:.76,depthWrite:false})
+const markGlow = new T.MeshBasicMaterial({color:0xc795ff,transparent:true,opacity:.92})
 const braceGlow = new T.MeshBasicMaterial({color:0xf3cb83,transparent:true,opacity:.7,depthWrite:false,side:T.DoubleSide})
 const mendGlow = new T.MeshBasicMaterial({color:0xe7a7ff})
 const up = new T.Vector3(0,1,0)
-const staffGlow = new T.MeshBasicMaterial({ color: 0xbbffe3 })
+const staffGlow = new T.MeshBasicMaterial({ color: 0xf8a65a })
 
 function piece<M extends T.Material>(parent: T.Object3D, geom: T.BufferGeometry, material: M, size: [number, number, number], pos: [number, number, number]) {
   const mesh = new T.Mesh(geom, material)
@@ -74,7 +82,8 @@ function makeStaff() {
   piece(rod, beltShape, leather, [.083,.265,.083], [0,0,0])
   for (const y of [-.137,.137]) piece(rod, beltShape, bronze, [.09,.022,.09], [0,y,0])
   branch(rod, gold, [0,.47,0], [0,.68,0], .204)
-  const crystal = piece(rod, oct, staffGlow, [.22,.38,.22], [0,.68,0])
+  const crystal = piece(rod,new T.IcosahedronGeometry(.5,1),staffGlow,[.23,.42,.23],[0,.68,0])
+  for(const height of [.41,.54]) piece(rod,new T.TorusGeometry(.105,.019,7,18),bronze,[1,1,1],[0,height,0]).rotation.x=Math.PI/2
   crystal.rotation.y = Math.PI * .25
   for (const side of [-1, 1]) {
     branch(rod, gold, [0,.47,0], [side*.13,.68,0], .057)
@@ -91,6 +100,14 @@ const navy = new T.MeshStandardMaterial({color:0x263b51,roughness:.92,side:T.Dou
 const russet = new T.MeshStandardMaterial({color:0x683a32,roughness:.92,side:T.DoubleSide})
 const rangerHood = new T.SphereGeometry(.5,22,13,Math.PI/2+.8,Math.PI*2-1.6,.06,Math.PI*.95)
 const tunic = new T.CylinderGeometry(.5,.57,1,11)
+const clasps = new T.SphereGeometry(.5,16,10)
+const metalPlate = new T.SphereGeometry(.5,24,16)
+const mageSilk = mat(0x465984)
+const reedHide = mat(0x5c6643)
+const eyelid = mat(0x49332b)
+const eyeWhite = mat(0xe4c7a6)
+const iris = mat(0x263933)
+const skin = mat(0xab754e)
 const beltShape = new T.CylinderGeometry(.5,.52,1,14)
 
 function outfit(actor: Actor, wearer: 'hero' | 'mira' | 'sentry') {
@@ -104,11 +121,14 @@ function outfit(actor: Actor, wearer: 'hero' | 'mira' | 'sentry') {
   }
   const torso = mounted('Torso')
   piece(torso.root,tunic,padded,[.54,.47,.31],[0,1.056,.025])
-  piece(torso.root,sphere,metal,[.51,.47,.315],[0,1.15,.075])
+  piece(torso.root,metalPlate,metal,[.51,.47,.315],[0,1.15,.075])
   for (const side of [-1,1]) {
-    const pauldron = piece(torso.root,sphere,metal,[.28,.187,.28],[side*.24,1.335,.02])
+    const pauldron = piece(torso.root,metalPlate,metal,[.28,.187,.28],[side*.24,1.335,.02])
     pauldron.rotation.z = side*.3
-    piece(torso.root,sphere,pewter,[.235,.067,.245],[side*.263,1.354,.027]).rotation.z = side*.28
+    if(wearer==='hero') pauldron.name='GuardPad'
+    const edge = piece(torso.root,sphere,pewter,[.235,.067,.245],[side*.263,1.354,.027])
+    edge.rotation.z=side*.28
+    if(wearer==='hero') edge.name='GuardPad'
     piece(torso.root,sphere,gold,[.059,.064,.043],[side*.17,1.331,.156])
   }
   for (let i=0;i<3;i++) piece(torso.root,sphere,metal,
@@ -117,6 +137,34 @@ function outfit(actor: Actor, wearer: 'hero' | 'mira' | 'sentry') {
   const badge = piece(torso.root,oct,gold,[.091,.109,.043],[0,1.238,.258])
   badge.rotation.z = .18
 
+  if(wearer==='hero') {
+    for(const side of [-1,1]) {
+      const row=new T.Group()
+      row.name='WarriorDetails'
+      torso.root.add(row)
+      for(let index=0;index<4;index++){
+        const plate=piece(row,metalPlate,metal,[.21,.076,.064],[side*(.14-index*.008),1.19-index*.069,.208])
+        plate.rotation.z=side*.16
+        piece(row,clasps,bronze,[.031,.031,.023],[side*(.20-index*.012),1.19-index*.069,.235])
+      }
+      if(side===-1){
+        const hide=new T.Group()
+        hide.name='HunterDetails'
+        torso.root.add(hide)
+        const guard=piece(hide,metalPlate,reedHide,[.275,.152,.298],[-.244,1.34,.04])
+        guard.rotation.z=-.42
+        for(let i=0;i<5;i++) piece(hide,clasps,bronze,[.024,.022,.021],[-.342+i*.041,1.337+i*.016,.169])
+      }
+      const mantle=new T.Group()
+      mantle.name='MageDetails'
+      torso.root.add(mantle)
+      const fabric=piece(mantle,metalPlate,mageSilk,[.20,.38,.076],[side*.15,1.165,.222])
+      fabric.rotation.z=side*.31
+      branch(mantle,gold,[side*.22,1.34,.249],[side*.11,1.00,.255],.014)
+      piece(mantle,clasps,staffGlow,[.055,.055,.025],[side*.178,1.218,.272])
+    }
+  }
+
   const hip = mounted('Hips')
   piece(hip.root,beltShape,leather,[.57,.096,.353],[0,.828,.009])
   piece(hip.root,box,bronze,[.153,.102,.049],[0,.821,.204])
@@ -124,15 +172,37 @@ function outfit(actor: Actor, wearer: 'hero' | 'mira' | 'sentry') {
   piece(hip.root,sphere,leather,[.23,.24,.185],[-.256,.755,-.026])
   piece(hip.root,sphere,gold,[.043,.049,.034],[-.29,.782,.066])
 
+  if(wearer==='hero'){
+    const robe=new T.Group()
+    robe.name='MageDetails'
+    hip.root.add(robe)
+    for(const side of [-1,1]){
+      const hem=piece(robe,new T.CylinderGeometry(.28,.399,.43,10,1,true,side===1?.06:Math.PI+.06,Math.PI-.12),mageSilk,[1,1,.65],[0,.614,0])
+      hem.rotation.z=side*.05
+    }
+  }
   const head = mounted('Head')
-  piece(head.root,rangerHood,cloth,[.57,.64,.57],[0,1.677,.016])
+  const hood = piece(head.root,rangerHood,cloth,[.57,.64,.57],[0,1.677,.016])
+  if(wearer==='hero') hood.name='HeroHood'
   if (wearer === 'sentry') {
     piece(head.root,sphere,metal,[.455,.52,.28],[0,1.662,.17])
     piece(head.root,box,padded,[.331,.044,.04],[0,1.692,.321])
     piece(head.root,oct,ember,[.054,.039,.026],[0,1.692,.345])
   } else {
     piece(head.root,sphere,cloth,[.45,.174,.387],[0,1.45,.068])
-    for (const x of [-.069,.069]) piece(head.root,sphere,padded,[.042,.041,.028],[x,1.649,.242])
+    if(wearer==='hero'){
+      for(const side of [-1,1]){
+        const x=side*.067
+        piece(head.root,clasps,eyelid,[.082,.041,.038],[x,1.648,.254])
+        piece(head.root,clasps,eyeWhite,[.067,.026,.026],[x,1.644,.273])
+        piece(head.root,clasps,iris,[.025,.024,.016],[x,1.643,.285])
+        piece(head.root,clasps,eyelid,[.084,.020,.023],[x,1.682,.266]).rotation.z=side*.21
+      }
+      piece(head.root,metalPlate,skin,[.066,.082,.054],[0,1.609,.264]).rotation.x=.12
+      piece(head.root,clasps,eyelid,[.069,.012,.017],[0,1.564,.262])
+    }else{
+      for (const x of [-.069,.069]) piece(head.root,sphere,padded,[.042,.041,.028],[x,1.649,.242])
+    }
   }
 
   const cloak = new T.Group()
@@ -308,10 +378,10 @@ function panorama(scene: T.Scene, amberFord: boolean) {
 }
 
 function cover(scene: T.Scene, obstacles: CameraObstacle[], art: Artwork, wind: FoliageWind) {
-  const plants = new Map<Model, Placement[]>()
+  const plants = new Map<Exclude<Model,'Bull'>, Placement[]>()
   const shrines = [...beacons,watchSite,...anchorSites]
   const radii = new Map<Model,number>()
-  function crowdsShrine(model: Model, x: number, z: number, height: number) {
+  function crowdsShrine(model: Exclude<Model,'Bull'>, x: number, z: number, height: number) {
     let radius = radii.get(model)
     if (radius === undefined) {
       const size = new T.Box3().setFromObject(art[model].scene).getSize(new T.Vector3())
@@ -322,7 +392,7 @@ function cover(scene: T.Scene, obstacles: CameraObstacle[], art: Artwork, wind: 
     return shrines.some(site=>distance(site,{x,z}) < 2.7 + height*radius)
   }
   const profiles = new Map<Model,number[]>()
-  function put(model: Model, x: number, z: number, h: number, yaw: number, sunk = 0, tint = 1) {
+  function put(model: Exclude<Model,'Bull'>, x: number, z: number, h: number, yaw: number, sunk = 0, tint = 1) {
     const y = floor(x, z) - sunk
     if (model === 'Houses_FirstAge_2_Level2') {
       const size=new T.Box3().setFromObject(art[model].scene).getSize(new T.Vector3())
@@ -346,7 +416,7 @@ function cover(scene: T.Scene, obstacles: CameraObstacle[], art: Artwork, wind: 
     const north = z < -54
     const offset = Math.abs(x - pathX(z))
     if (offset < (north ? 8.5 : 6.6) || Math.abs(z - river(x)) < 6 ||
-      z > -9 && z < 25 && Math.abs(x) < 21 || distance({ x, z }, wardenSite) < 13) continue
+      distance({x,z},yardCenter)<8.6 || z > -9 && z < 25 && Math.abs(x) < 21 || distance({ x, z }, wardenSite) < 13) continue
     const h = 3.1 + seed(i, 43) * 6.6
     const model = north && i % 3 === 0 ? 'BirchTree_Dead_2' :
       i % 5 === 0 ? 'BirchTree_2' : i % 2 === 0 ? 'PineTree_1' : 'PineTree_4'
@@ -374,7 +444,7 @@ function cover(scene: T.Scene, obstacles: CameraObstacle[], art: Artwork, wind: 
     const x = (seed(i, 52) - .5) * (z < -55 ? 61 : 85)
     const delta = Math.abs(z - river(x))
     const offset = Math.abs(x - pathX(z))
-    if (delta < 3.4 || offset < 1.6 ||
+    if (distance({x,z},yardCenter)<6.2 || delta < 3.4 || offset < 1.6 ||
       Math.abs(x-bridgeX) < bridge.halfWidth+.38 && z > bridge.min-.4 && z < bridge.max+.4 || z < -55 && (i % 2 === 0 || distance({x,z}, sentinelSite)<6)) continue
     if (z >= -54 && i % 25 === 0) {
       put('Flowers', x, z, .24 + seed(i, 92) * .24, i * 2.37, .025)
@@ -389,6 +459,62 @@ function cover(scene: T.Scene, obstacles: CameraObstacle[], art: Artwork, wind: 
     const short = name === 'Grass_2' || name === 'Flowers'
     const tall = name === 'PineTree_1' || name === 'PineTree_4' || name === 'BirchTree_2' || name === 'BirchTree_Dead_2'
     placeModels(scene, art[name], items, wind, short ? .17 : tall ? .024 : name === 'Bush_2' ? .07 : 0, !short)
+  }
+}
+
+function starterYard(scene:T.Scene,obstacles:CameraObstacle[]){
+  const group=new T.Group()
+  const soil=mat(0xa48659)
+  const plank=mat(0x765034)
+  const cloth=mat(0x7d4631)
+  const marker=mat(0xe6a652)
+  const x=yardCenter.x,z=yardCenter.z
+  const path=new T.PlaneGeometry(10.2,8.5,20,17).rotateX(-Math.PI/2)
+  const v=path.getAttribute('position')
+  for(let i=0;i<v.count;i++){
+    const dx=v.getX(i),dz=v.getZ(i)
+    v.setXYZ(i,x+dx,floor(x+dx,z+dz)+.018,z+dz)
+  }
+  path.computeVertexNormals()
+  const pad=new T.Mesh(path,soil)
+  pad.receiveShadow=true
+  group.add(pad)
+  for(const side of [-1,1]){
+    const edge=x+side*5.15
+    for(let i=0;i<5;i++){
+      const cz=z-3.8+i*1.9
+      const y=floor(edge,cz)
+      piece(group,box,plank,[.15,1.02,.16],[edge,y+.47,cz])
+      piece(group,oct,marker,[.15,.18,.15],[edge,y+1.04,cz])
+      if(i<4){
+        const nz=cz+1.9,ny=floor(edge,nz)
+        branch(group,plank,[edge,y+.65,cz],[edge,ny+.65,nz],.052)
+        branch(group,plank,[edge,y+.32,cz],[edge,ny+.32,nz],.042)
+        const box={x:.075,z:.95,yaw:0}
+        obstacles.push({x:edge,z:cz+.95,base:Math.min(y,ny),top:Math.max(y,ny)+.92,radius:.97,box})
+      }
+    }
+    const bx=x+side*3.35,bz=z-4.1,y=floor(bx,bz)
+    piece(group,box,plank,[.14,3,.14],[bx,y+1.48,bz])
+    piece(group,box,cloth,[.62,.92,.032],[bx,y+2.35,bz])
+    piece(group,oct,marker,[.17,.23,.054],[bx,y+2.41,bz+.024])
+  }
+  scene.add(group)
+}
+
+function dummyModel(actor:Actor,rune:boolean){
+  actor.model.visible=false
+  const straw=mat(0xcaaa66), dark=mat(0x63442d)
+  const band=mat(rune?0x4aa6b2:0xb25e3f)
+  piece(actor.root,box,dark,[.76,.11,.68],[0,.055,0])
+  piece(actor.root,box,dark,[.14,1.6,.14],[0,.79,0])
+  piece(actor.root,box,dark,[1.34,.12,.12],[0,1.07,0])
+  piece(actor.root,new T.CylinderGeometry(.28,.34,.61,12),straw,[1,1,.65],[0,.99,0])
+  piece(actor.root,new T.SphereGeometry(.21,14,9),straw,[1,1,.86],[0,1.45,0])
+  const disk=new T.CylinderGeometry(.22,.22,.07,18).rotateX(Math.PI/2)
+  for(const direction of [-1,1]){
+    piece(actor.root,disk,band,[1,1,1],[0,1.04,direction*.207])
+    piece(actor.root,oct,straw,[.18,.19,.037],[0,1.04,direction*.254])
   }
 }
 
@@ -583,7 +709,9 @@ function defenseRing(scene: T.Scene, site: Point, radius = 13, color = 0xbbf6d3)
   return ring
 }
 
-type Bot = { actor: Actor; snare: T.Mesh; tether?: T.Mesh; target: T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>; warning: GroundWarning; x: number; z: number }
+export type RigReview = {camera:readonly [number,number,number,number]; gait?:number; gaitTime?:number; classAvatar?:boolean}
+
+type Bot = { actor: Actor; ice?:IceBinding; snare: T.Mesh; marks: T.Mesh; tether?: T.Mesh; target: T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>; warning: GroundWarning; x: number; z: number }
 export class SceneView {
   readonly scene = new T.Scene()
   readonly camera = new T.PerspectiveCamera(55,1,.1,150)
@@ -602,6 +730,13 @@ export class SceneView {
   private readonly staff = makeStaff()
   private readonly cloak: T.Group
   private readonly equipment: ReturnType<typeof mountEquipment>
+  private readonly rig: HeroRig
+  private readonly guardPads: T.Object3D[] = []
+  private readonly heroHood: T.Object3D
+  private readonly classDetails: T.Object3D[] = []
+  private readyTime = 0
+  private readonly abilityAnimation: AbilityAnimation
+  private readonly abilityFields = new AbilityFields(this.scene)
   private readonly braceRing: T.Mesh
   private readonly arrows = new ArrowEffects(this.scene)
   private readonly outfitTints: { material: T.MeshStandardMaterial; name: 'cloth' | 'metal' }[] = []
@@ -636,6 +771,7 @@ export class SceneView {
   private temp = new T.Vector3()
   private reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
   private readonly effects = new CombatEffects(this.scene)
+  private readonly castSignal = new CastSignal(this.scene)
   private readonly staffTrail = new StaffTrail()
   private staffTip = new T.Vector3()
   private lastHero?: { x: number; z: number }
@@ -650,8 +786,12 @@ export class SceneView {
     }
     this.hero = new Actor(artwork.KnightCharacter, 1.94, 0, { Armor: 0x869eac, Boots: 0x735644 })
     this.keeper = new Actor(artwork.KnightCharacter, 1.94, 0, { Armor: 0x786061, Boots: 0x6d5140 })
+    this.hero.root.name='Player'
     this.cloak = outfit(this.hero,'hero')
+    this.heroHood=this.hero.root.getObjectByName('HeroHood')!
     this.hero.root.traverse(object=>{
+      if(object.name==='GuardPad') this.guardPads.push(object)
+      if(object.name.endsWith('Details')) this.classDetails.push(object)
       if (!(object instanceof T.Mesh) || !(object.material instanceof T.MeshStandardMaterial)) return
       const { name } = object.material
       if ((name === 'cloth' || name === 'metal') && !this.outfitTints.some(tint=>tint.material===object.material)) {
@@ -678,7 +818,9 @@ export class SceneView {
     this.staff.position.set(-.007,.067,-.045).divideScalar(unit)
     this.staff.quaternion.setFromUnitVectors(new T.Vector3(0,1,0), new T.Vector3(-.974,.198,.11).normalize())
     this.hero.animate('Idle_swordRight',.13)
-    this.equipment = mountEquipment(this.hero,this.staff)
+    this.rig = new HeroRig(this.hero.root,this.hero.model)
+    this.equipment = mountEquipment(this.hero,this.rig)
+    this.abilityAnimation = new AbilityAnimation(this.hero.model)
     this.braceRing = piece(this.hero.root,new T.RingGeometry(.87,1,24,1,Math.PI*.16,Math.PI*.68),
       braceGlow,[.88,.75,1],[0,1.03,.78])
     this.braceRing.rotation.z = Math.PI
@@ -701,6 +843,7 @@ export class SceneView {
     shadow.radius = 1.9
     this.scene.add(this.sun,this.sun.target,new T.HemisphereLight(0xb7d7f1,0x8d7653,amberFord ? 1.15 : 1.36))
     cover(this.scene,this.obstacles,artwork,this.wind)
+    if(amberFord)starterYard(this.scene,this.obstacles)
     stonework(this.scene,this.obstacles,amberFord)
     if (amberFord) amberBanks(this.scene,this.obstacles)
     northernRuins(this.scene,this.obstacles)
@@ -735,6 +878,8 @@ export class SceneView {
     this.pitch = .31
     this.zoom = 6.8
     this.lastHero = undefined
+    this.readyTime=0
+    this.rig.reset()
     this.staffTrail.clear()
   }
 
@@ -760,30 +905,72 @@ export class SceneView {
   scroll(delta:number) { this.zoom = T.MathUtils.clamp(this.zoom + delta*.006,3.25,10.6) }
   move(x:number,z:number) { return { x:x*Math.cos(this.yaw)+z*Math.sin(this.yaw), z:-x*Math.sin(this.yaw)+z*Math.cos(this.yaw) } }
 
-  private newBot(enemy: Enemy) {
+  private readonly avatars=new Map<Kit,ClassAvatar>()
+  private readonly avatarLoads=new Map<Kit,Promise<void>>()
+  private readonly unavailableAvatars=new Set<Kit>()
+  prepareClass(kit:Kit){
+    if(this.avatars.has(kit))return Promise.resolve()
+    let loading=this.avatarLoads.get(kit)
+    if(!loading){
+      loading=loadClassAvatar(kit).then(asset=>{
+        const avatar=new ClassAvatar(asset,kit)
+        avatar.root.visible=false
+        this.avatars.set(kit,avatar)
+        this.scene.add(avatar.root)
+      }).catch(error=>{
+        this.unavailableAvatars.add(kit)
+        throw error
+      }).finally(()=>this.avatarLoads.delete(kit))
+      this.avatarLoads.set(kit,loading)
+    }
+    return loading
+  }
+
+  private sentinelLoad?: Promise<void>
+  private sentinelRetryAt=0
+  readyFor(game:Trek) {
+    const kit=game.kit
+    if(kit&&!this.avatars.has(kit)&&!this.unavailableAvatars.has(kit)){
+      if(!this.avatarLoads.has(kit))void this.prepareClass(kit).catch(console.error)
+      return false
+    }
+    if(this.artwork.Bull || game.chapter<2 && game.quest!=='report') return true
+    if(!this.sentinelLoad && performance.now()>=this.sentinelRetryAt){
+      this.sentinelLoad=loadSentinel(this.artwork).catch(()=>{
+        this.sentinelRetryAt=performance.now()+1600
+      }).finally(()=>{this.sentinelLoad=undefined})
+    }
+    return !game.enemiesAlive.some(enemy=>enemy.kind==='sentinel')
+  }
+
+  private newBot(enemy: Enemy):Bot|undefined {
     const boss = isBoss(enemy.kind)
     const sentry = enemy.kind === 'sentry'
     const model = enemy.kind === 'hound' ? 'Wolf' : sentry ? 'KnightCharacter' : enemy.kind === 'warden' ? 'Stag' : 'Bull'
     const colors: Record<string, number> = model === 'Wolf' ? { Main: 0x48505b, Main_Light: 0xa7aeb8 } :
       model === 'Stag' ? { 'Material.001': 0xa4c7bf, 'Material.003': 0x595a56 } :
       sentry ? { Armor:0x473838,Boots:0x5e4942 } : { Main: 0x443730, Horns: 0xf3c686, Main_Light: 0x9c6150 }
-    const actor = new Actor(this.artwork[model], boss ? model === 'Stag' ? 2.9 : 2.39 : sentry ? 1.94 : 1.03, 0, colors)
-    if (sentry) { outfit(actor,'sentry'); mountCasterStaff(actor) }
+    const asset=this.artwork[model]
+    if(!asset)return
+    const actor = new Actor(asset, boss ? model === 'Stag' ? 2.9 : 2.39 : sentry ? 1.94 : 1.03, 0, colors)
+    if(enemy.dummy!==undefined)dummyModel(actor,enemy.dummy===1)
+    else if (sentry) { outfit(actor,'sentry'); mountCasterStaff(actor) }
     this.scene.add(actor.root)
     const target = patch(actor.root, thinRing, new T.MeshBasicMaterial({
       color: 0xffd388, transparent: true, opacity: .86, depthWrite: false,
     }), boss ? 1.35 : .71)
     const snare = patch(actor.root,thinRing,snareGlow,.82,.055)
+    const marks = piece(actor.root,oct,markGlow,[.2,.33,.2],[0,boss?3.12:1.93,0])
     const warning = new GroundWarning()
     this.scene.add(warning.mesh)
     const tether = sentry ? new T.Mesh(mendThread,mendGlow) : undefined
     if (tether) { tether.visible = false; this.scene.add(tether) }
-    const entry = { actor, target, snare, warning, tether, x: enemy.x, z: enemy.z }
+    const entry = { actor, target, snare, marks, warning, tether, x: enemy.x, z: enemy.z }
     this.bots.set(enemy,entry)
     return entry
   }
 
-  draw(game:Trek,dt:number,coverScreen=false) {
+  draw(game:Trek,dt:number,coverScreen=false,review?:RigReview) {
     this.time+=dt
     this.water.uniforms.time.value=this.time
     const h=game.hero
@@ -793,6 +980,11 @@ export class SceneView {
     snapShadowAnchor(this.sunOffset,this.shadowFocus,shadowTexelWorldSize(40,this.sun.shadow.mapSize.x),this.shadowAnchor)
     this.sun.target.position.copy(this.shadowAnchor)
     this.sun.position.copy(this.shadowAnchor).add(this.sunOffset)
+    const gameplayFov=this.camera.aspect<.8?67:55
+    if(!review && this.camera.fov!==gameplayFov){
+      this.camera.fov=gameplayFov
+      this.camera.updateProjectionMatrix()
+    }
     const yaw=coverScreen ? -.38 : this.yaw
     const pace=this.reducedMotion ? 4 : 1
     const pivotX=h.x + (coverScreen ? -2.0 : 0)
@@ -818,61 +1010,94 @@ export class SceneView {
     )
     this.camera.lookAt(this.boom.x - Math.sin(yaw)*2.5+sideX,this.boom.y+.46,this.boom.z - Math.cos(yaw)*2.5+sideZ)
     this.sky.position.copy(this.camera.position)
-    this.hero.root.position.set(h.x,height,h.z)
-    this.hero.root.visible = coverScreen || this.camera.position.distanceToSquared(this.hero.root.position) > 4.7
+    this.hero.root.position.set(h.x,height+game.jumpHeight,h.z)
+    const avatar=(!review||review.classAvatar)&&game.kit?this.avatars.get(game.kit):undefined
+    const heroVisible=!!review || coverScreen || this.camera.position.distanceToSquared(this.hero.root.position) > 4.7
+    this.hero.root.visible = heroVisible && !avatar
+    for(const model of this.avatars.values())model.root.visible=model===avatar&&heroVisible
     this.hero.root.rotation.y=h.yaw
     const moved = this.lastHero ? Math.hypot(h.x - this.lastHero.x, h.z - this.lastHero.z) : 0
     if (this.lastHero) { this.lastHero.x = h.x; this.lastHero.z = h.z }
     else this.lastHero = { x: h.x, z: h.z }
-    const stride = dt > 0 ? Math.min(1, moved / (dt * 6.9)) : h.movement
+    const stride = review?.gait ?? (dt > 0 ? Math.min(1, moved / (dt * 6.9)) : h.movement)
     const action = game.action
     const scout = game.kit === 'scout'
     const guard = game.kit === 'guardian'
-    this.staff.visible = !game.kit
+    const mage = game.kit === 'mage'
+    this.staff.visible = !game.kit || mage
     this.equipment.sword.visible = this.equipment.shield.visible = this.equipment.helmet.visible = guard
     this.braceRing.visible = guard && game.brace > 0
-    this.equipment.bow.visible = this.equipment.quiver.visible = scout
+    this.equipment.bow.visible = this.equipment.quiver.visible = this.equipment.harness.visible = scout
+    this.heroHood.visible=!guard
+    for(const pad of this.guardPads) pad.visible=!scout&&!mage
+    for(const detail of this.classDetails) detail.visible=detail.name==='MageDetails'?mage:detail.name==='HunterDetails'?scout:guard
     if (this.outfitKit !== game.kit) {
       this.outfitKit = game.kit
       for(const {material,name} of this.outfitTints) {
-        material.color.setHex(name === 'cloth' ? scout ? 0x435f46 : 0x263b51 : scout ? 0x715743 : 0x556d76)
+        material.color.setHex(name === 'cloth' ? scout ? 0x435f46 : mage ? 0x584772 : 0x263b51 : scout ? 0x715743 : mage ? 0x756b85 : 0x556d76)
       }
     }
+    this.readyTime=Math.max(0,this.readyTime-dt)
+    if(!coverScreen && (action || game.autoAttacking || game.brace>0 ||
+      game.enemies.some(enemy=>enemy.hp>0 && (enemy.intent||enemy.alert) && distance(h,enemy)<13))) this.readyTime=1
+    if(avatar){
+      avatar.root.position.copy(this.hero.root.position)
+      avatar.root.rotation.y=h.yaw
+      avatar.draw(game,dt,stride,this.readyTime>0,!!review)
+    }
+    this.rig.restore()
+    this.abilityAnimation.restore()
     if (this.castPose) {
       this.castArms.forEach((arm,i)=>arm.quaternion.copy(this.castBase[i]))
       this.castPose = false
     }
-    if (action) {
-      const progress = action.age / actionLength[action.skill]
-      if (action.skill === 'roll') this.hero.animate(scout ? 'Roll' : 'Roll_sword',dt,1,progress)
-      else if (action.skill === 'strike' && !scout) {
-        const contact = strikeContact / actionLength.strike
-        const clipContact = action.reverse ? .35 : .445
-        const position = progress < contact ? progress / contact * clipContact :
-          clipContact + (progress - contact) / (1 - contact) * (1 - clipContact)
-        this.hero.animate(action.reverse ? 'Run_swordAttack' : 'swordAttackJump',dt,1,position)
-      } else {
-        this.hero.animate(scout ? 'Idle' : 'Idle_swordRight',dt)
-        const raise = Math.sin(Math.PI * progress)
-        this.castArms.forEach((arm,i)=>this.castBase[i].copy(arm.quaternion))
-        this.castPose = true
-        if (scout && (action.skill === 'strike' || action.skill === 'seal')) {
-          this.castArms[0].rotateX(-raise*.72)
-          this.castArms[0].rotateY(raise*.48)
-          this.castArms[1].rotateX(-raise*1.12)
-          this.castArms[1].rotateZ(raise*.56)
+    const staged=rigMotion(game.kit,action)
+    const reviewPose=review!==undefined
+    const idle=scout?'Idle':'Idle_swordRight'
+    if(!avatar){
+      if(game.jump){
+        this.hero.animate('Jump',dt,1,1-game.jump/jumpDuration)
+      } else if(staged){
+        this.hero.animate(idle,dt,1,reviewPose?0:undefined,false,reviewPose)
+      } else if (action?.ability) {
+        const leap = action.ability === 'retreat'
+        const progress=reviewPose?action.age/abilities[action.ability].duration:undefined
+        this.hero.animate(leap?'Jump':idle,dt,1,progress,false,reviewPose)
+        this.abilityAnimation.draw(action.ability,action.age)
+      } else if (action) {
+        const progress = action.age / actionLength[action.skill]
+        if (action.skill === 'roll') this.hero.animate(scout ? 'Roll' : 'Roll_sword',dt,1,progress,false,reviewPose)
+        else if (action.skill === 'strike' && !game.ranged) {
+          const contact = strikeContact / actionLength.strike
+          const clipContact = action.reverse ? .35 : .445
+          const position = progress < contact ? progress / contact * clipContact :
+            clipContact + (progress - contact) / (1 - contact) * (1 - clipContact)
+          this.hero.animate(action.reverse ? 'Run_swordAttack' : 'swordAttackJump',dt,1,position)
         } else {
+          this.hero.animate(idle,dt)
+          const raise = Math.sin(Math.PI * progress)
+          this.castArms.forEach((arm,i)=>this.castBase[i].copy(arm.quaternion))
+          this.castPose = true
           this.castArms[0].rotateX(-raise*.69)
-          this.castArms[1].rotateX(-raise*(action.skill === 'heal' || guard && action.skill === 'tactic' ? .85 : .32))
+          this.castArms[1].rotateX(-raise*(action.skill === 'heal' ? .85 : .32))
         }
+      } else {
+        this.hero.animate(stride > .06 ? scout ? 'Run' : 'Run_swordRight' : idle,dt,.85 + stride*.29,reviewPose?review.gaitTime??0:undefined,false,reviewPose)
       }
-    } else this.hero.animate(stride > .06 ? scout ? 'Run' : 'Run_swordRight' : scout ? 'Idle' : 'Idle_swordRight',dt,.85 + stride*.29)
+      if(guard||scout){
+        const posed=this.rig.draw(guard?'guardian':'scout',game.jump?{skill:'roll',age:0}:action,this.readyTime>0,stride,dt,game.brace>0)
+        this.equipment.draw(guard,posed)
+      }
+    }
     this.keeper.animate('Idle',dt)
     this.cloak.rotation.x = this.reducedMotion ? 0 : .28 * stride + Math.sin(this.time*4.1)*(.015+.044*stride)
-    const weapon = guard ? this.equipment.sword : this.staff
-    weapon.localToWorld(this.staffTip.set(0,guard?.76:.85,0))
-    this.staffTrail.update(scout ? undefined : action,this.time,weapon,this.staffTip,this.reducedMotion)
+    const weapon = avatar?.weapon ?? (guard ? this.equipment.sword : this.staff)
+    if(avatar)avatar.tip(this.staffTip)
+    else weapon.localToWorld(this.staffTip.set(0,guard?.76:.85,0))
+    this.staffTrail.update(game.ranged || review ? undefined : action,this.time,weapon,this.staffTip,this.reducedMotion)
     this.arrows.draw(game.arrows,this.reducedMotion)
+    this.abilityFields.draw(game,this.reducedMotion)
+    this.castSignal.draw(action,this.staffTip,this.reducedMotion)
     for (const [i,f] of this.fires.entries()) {
       f.flame.visible=f.little.visible=game.lit[i] || game.quest==='light' && game.ritual?.index===i
       f.flame.rotation.y=this.time*1.7
@@ -922,6 +1147,7 @@ export class SceneView {
     }
     for(const enemy of game.enemies){
       const bot=this.bots.get(enemy)??this.newBot(enemy)
+      if(!bot)continue
       const alive=enemy.hp>0
       const ey=floor(enemy.x,enemy.z)
       const { actor } = bot
@@ -932,17 +1158,28 @@ export class SceneView {
       bot.z = enemy.z
       const boss = isBoss(enemy.kind)
       const sentry = enemy.kind === 'sentry'
-      const wind = enemy.intent ? telegraphFillOf(enemy.intent.time,casts[enemy.intent.kind].seconds) : 0
+      const wind = enemy.intent ? telegraphFillOf(enemy.intent.time,enemy.dummy===1?yardCastTime:casts[enemy.intent.kind].seconds) : 0
       const attack = boss ? 'Attack_Headbutt' : sentry ? 'Run_swordAttack' : 'Attack'
       const headlow = boss ? 'Idle_Headlow' : sentry ? 'Idle_swordRight' : 'Idle_2_HeadLow'
-      if (!alive) actor.animate('Death',dt,1,undefined,true)
+      if(enemy.dummy!==undefined){
+        actor.root.rotation.y=0
+        actor.root.rotation.x=enemy.reaction*1.35
+      }else if (!alive) actor.animate('Death',dt,1,undefined,true)
       else if (enemy.intent) actor.animate(headlow,dt,.74)
       else if (enemy.release > 0) actor.animate(attack,dt,1,1 - enemy.release / .24)
       else if (enemy.reaction > 0) actor.animate('Idle_HitReact_Left',dt,1,1 - enemy.reaction / .2)
       else actor.animate(speed > .15 ? sentry ? 'Walking' : 'Gallop' : 'Idle',dt,speed > .15 ? Math.min(1.68,speed*.38) : 1)
       actor.body.rotation.x = -wind * (sentry ? .058 : .18)
       bot.target.visible=alive&&game.selected===enemy.id
-      bot.snare.visible=alive&&!!enemy.snared
+      if(enemy.frosted&&!bot.ice){
+        bot.ice=new IceBinding()
+        actor.root.add(bot.ice.root)
+      }
+      bot.ice?.update(enemy,this.reducedMotion)
+      bot.snare.visible=alive&&!enemy.frosted&&!!(enemy.snared||enemy.rooted)
+      bot.marks.visible=alive&&!!(enemy.marked||enemy.exposed)
+      bot.marks.material=enemy.exposed?braceGlow:markGlow
+      bot.marks.rotation.y = this.reducedMotion ? .6 : this.time*2
       if (bot.tether) {
         const ally = alive && enemy.intent?.kind === 'mend' && game.enemies.find(other=>other.hp > 0 && other.id === enemy.intent!.allyId)
         bot.tether.visible = !!ally
@@ -957,6 +1194,14 @@ export class SceneView {
       bot.warning.update(enemy, alive ? enemy.intent : undefined, this.time, this.reducedMotion)
     }
     this.effects.draw(game.effects, h, this.staffTip, this.reducedMotion)
+    if(review) {
+      const [x,y,z,look]=review.camera
+      this.camera.position.set(h.x+x,height+y,h.z+z)
+      this.camera.lookAt(h.x,height+look,h.z)
+      this.camera.fov=this.camera.aspect<1 ? 46 : 34
+      this.camera.updateProjectionMatrix()
+      this.sky.position.copy(this.camera.position)
+    }
     this.renderer.render(this.scene,this.camera)
   }
 

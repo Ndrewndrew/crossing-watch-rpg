@@ -1,10 +1,13 @@
 import * as T from 'three'
+import { abilities, abilityAreas, type AbilityId } from './abilities.ts'
 import { floor, strikeContact, type Action, type Arrow, type Feedback, type Point } from './world.ts'
 import { meleeContactPoint, type MeleeImpactProfile } from './vendor/melee_contact.ts'
 
 const particle = new T.OctahedronGeometry(1, 0)
 const shaft = new T.CylinderGeometry(1, 1, 1, 6, 1, true)
 const halo = new T.RingGeometry(.91, 1, 48)
+const sweepArc = new T.RingGeometry(3.55,abilityAreas.sweep,38,1,-abilityAreas.sweepHalfAngle,abilityAreas.sweepHalfAngle*2)
+  .rotateX(-Math.PI/2)
 const angles = [0.23, 1.13, 2.18, 3.21, 4.23, 5.26]
 const up = new T.Vector3(0, 1, 0)
 const origin = new T.Vector3()
@@ -43,12 +46,13 @@ class Effect {
   private tint = material()
   private accent = material()
   private ring = new T.Mesh(halo, this.tint)
+  private arc = new T.Mesh(sweepArc,this.tint)
   private lights = angles.map((_, i) => new T.Mesh(particle, i % 3 ? this.tint : this.accent))
   private beams = angles.map((_, i) => new T.Mesh(shaft, i % 3 ? this.tint : this.accent))
 
   constructor() {
     this.ring.rotation.x = -Math.PI / 2
-    this.group.add(this.ring, ...this.lights, ...this.beams)
+    this.group.add(this.ring,this.arc, ...this.lights, ...this.beams)
     this.group.renderOrder = 3
   }
 
@@ -60,7 +64,7 @@ class Effect {
     const { yaw } = event
     const { x, z } = event.kind === 'heal' ? hero : event
     const y = floor(x, z)
-    this.ring.visible = false
+    this.ring.visible = this.arc.visible = false
     for (const mesh of this.lights) mesh.visible = false
     for (const mesh of this.beams) mesh.visible = false
     this.tint.opacity = Math.min(.92, fade * 1.4)
@@ -93,8 +97,71 @@ class Effect {
         }
         break
       }
+      case 'sweep': {
+        this.tint.color.setHex(0xf7cd84)
+        this.tint.opacity *= .72
+        this.arc.visible = true
+        this.arc.position.set(x,y+.34,z)
+        this.arc.rotation.y = yaw-Math.PI/2
+        this.arc.scale.setScalar(reduced ? 1 : .79+Math.min(1,t*3)*.21)
+        break
+      }
+      case 'counter':
+      case 'heavy':
+      case 'mark':
+      case 'trap':
+      case 'banner':
+      case 'retreat': {
+        const hues = {counter:0xff984d,heavy:0xd9a2ff,mark:0xba84f7,trap:0x9bd06f,banner:0xfdd680,retreat:0xbcebf2}
+        this.tint.color.setHex(hues[event.kind])
+        this.accent.color.setHex(0xffedc4)
+        const vertical = event.kind==='mark'||event.kind==='counter'||event.kind==='heavy'
+        const height = vertical ? event.height : .07
+        const base = event.kind==='banner' ? 1.21 : event.kind==='mark' ? .61 : .48
+        this.ring.position.set(x,y+height,z)
+        this.ring.rotation.set(vertical ? 0 : -Math.PI/2,vertical?yaw:0,0,'YXZ')
+        this.ring.scale.setScalar(base+motion*.8)
+        this.ring.visible = true
+        for(const [i,mesh] of this.lights.entries()) {
+          const angle=angles[i]+yaw
+          const radius=base*(.55+motion*.75)
+          point(mesh,x+Math.cos(angle)*radius,y+height+Math.sin(angle)*radius*.72+motion*.2,
+            z+Math.sin(angle)*radius,.049*fade+.018,event.kind==='trap'?3.4:1.75)
+          mesh.rotation.set(.16,yaw,angle)
+        }
+        break
+      }
+      case 'frost':
+      case 'cinder': {
+        const frost=event.kind==='frost'
+        this.tint.color.setHex(frost?0x8be4fc:0xff9358)
+        this.accent.color.setHex(frost?0xd4faff:0xffdd9d)
+        for(const [i,mesh] of this.lights.entries()) {
+          const angle=angles[i]+yaw
+          const radius=(.18+motion*.78)*(frost?4.5:3)
+          const px=x+Math.cos(angle)*radius, pz=z+Math.sin(angle)*radius
+          point(mesh,px,floor(px,pz)+.16+motion*(frost?.65:2.1),pz,.14*fade+.03,frost?1.9:3.1)
+          mesh.rotation.z=angle
+        }
+        break
+      }
+      case 'siphon': {
+        this.tint.color.setHex(0x61ffd7)
+        this.accent.color.setHex(0xf6fff4)
+        const from=event.from!
+        origin.set(x,y+event.height,z)
+        end.set(from.x,floor(from.x,from.z)+1.2,from.z)
+        for(let i=0;i<angles.length;i++){
+          const phase=Math.min(1,motion*1.35+i*.10)
+          next.copy(origin).lerp(end,phase)
+          next.y+=Math.sin(Math.PI*phase)*.72
+          point(this.lights[i],next.x,next.y,next.z,.15-.009*i,1.65)
+          if(i)segment(this.beams[i-1],this.lights[i-1].position,next,.024*fade)
+        }
+        break
+      }
       case 'shot': {
-        this.tint.color.setHex(0x54d7ef)
+        this.tint.color.setHex(event.kit==='mage'?0xffa35c:0x54d7ef)
         this.accent.color.setHex(0xddfeff)
         for(const [i,mesh] of this.lights.entries()) {
           const angle=angles[i]+yaw
@@ -131,7 +198,7 @@ class Effect {
         this.accent.color.setHex(interrupted || guard ? 0xffdfaa : 0xc6fff8)
         const from = event.from
         const target = next.set(x, y + event.height, z)
-        if (from && !event.kit && t < .42) {
+        if (from && (!event.kit || event.kit==='mage') && t < .42) {
           origin.set(from.x,floor(from.x,from.z)+1.45,from.z)
           if (anchor.distanceToSquared(origin)<8) origin.copy(anchor)
           const distance = origin.distanceTo(target)
@@ -156,11 +223,11 @@ class Effect {
             z + Math.sin(angle) * radius, (interrupted ? .13 : .09) * fade + .02, 2.1)
           mesh.rotation.set(.45, yaw, angle)
         }
-        if (interrupted || guard) {
+        if (interrupted || guard || event.kit==='mage') {
           this.ring.visible = true
           this.ring.position.set(x, y + event.height, z)
           this.ring.rotation.set(0, yaw, motion * .45)
-          this.ring.scale.setScalar(.54 + motion * .82)
+          this.ring.scale.setScalar(event.kit==='mage' ? 1.25-motion*.63 : .54 + motion * .82)
         }
         break
       }
@@ -238,6 +305,50 @@ export class CombatEffects {
   }
 }
 
+const castShapes: Partial<Record<AbilityId,readonly [number,number]>> = {
+  runeLock:[0xcfacff,3],frost:[0x99ecff,6],flare:[0xff9a52,5],ward:[0xffdb94,4],siphon:[0xa0ffe2,3],
+  sealArrow:[0xb6a5ff,3],draw:[0xffdf83,2],mark:[0xb3ee82,4],
+}
+
+export class CastSignal {
+  private readonly group=new T.Group()
+  private readonly glow=material()
+  private readonly motes=angles.map(()=>new T.Mesh(particle,this.glow))
+  private readonly loops=[new T.Mesh(halo,this.glow),new T.Mesh(halo,this.glow)]
+
+  constructor(scene:T.Scene){
+    this.group.add(...this.motes,...this.loops)
+    this.group.visible=false
+    scene.add(this.group)
+  }
+
+  draw(action:Action|undefined,anchor:T.Vector3,reduced:boolean){
+    const id=action?.ability
+    const style=id&&castShapes[id]
+    this.group.visible=!!(action&&id&&style && action.age<abilities[id].impact)
+    if(!action||!id||!style||!this.group.visible)return
+    const [color,count]=style
+    const fraction=T.MathUtils.clamp(action.age/abilities[id].impact,0,1)
+    this.group.position.copy(anchor)
+    this.glow.color.setHex(color)
+    this.glow.opacity=.28+.64*fraction
+    for(const [i,mote] of this.motes.entries()){
+      mote.visible=i<count
+      const angle=Math.PI*2*i/count+(reduced?0:fraction*1.4)
+      const radius=id==='flare'?.24+fraction*.28:.30-fraction*.13
+      mote.position.set(radius*Math.cos(angle),radius*Math.sin(angle),0)
+      const size=.055+.052*fraction
+      mote.scale.set(size,size*(id==='frost'?2.4:1.55),size)
+    }
+    const showLoops=id==='runeLock'||id==='ward'||id==='frost'
+    for(const [i,loop] of this.loops.entries()){
+      loop.visible=showLoops
+      loop.rotation.set(i*Math.PI/2, i?0:Math.PI*.21,0)
+      loop.scale.setScalar((i?.34:.27)*(reduced?1:.75+fraction*.65))
+    }
+  }
+}
+
 export class ArrowEffects {
   private readonly shafts: Glint[] = []
   private readonly shaftGeometry = new T.CylinderGeometry(.026,.013,1,6)
@@ -254,11 +365,11 @@ export class ArrowEffects {
       }
       const {x,y,z} = arrow.position
       const {target} = arrow
-      shaft.material.color.setHex(arrow.skill === 'seal' ? 0xd2a1ff : 0xa2f4ff)
+      shaft.material.color.setHex(arrow.magic ? 0xffb76b : arrow.skill === 'draw' ? 0xe7b9ff : arrow.skill === 'seal' ? 0xd2a1ff : 0xa2f4ff)
       end.set(x,y,z)
       origin.set(target.x-x,floor(target.x,target.z)+.8-y,target.z-z)
-      origin.normalize().multiplyScalar(reduced ? -.25 : -.7).add(end)
-      segment(shaft,origin,end,1)
+      origin.normalize().multiplyScalar(reduced ? -.25 : arrow.skill==='draw' ? -1.32 : -.7).add(end)
+      segment(shaft,origin,end,arrow.magic ? 2.7 : arrow.skill==='draw' ? 1.55 : 1)
     }
     for(let i=arrows.length;i<this.shafts.length;i++) this.shafts[i].visible=false
   }

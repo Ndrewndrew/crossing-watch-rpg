@@ -71,7 +71,7 @@ function talentAmount(talent: Talent, kit?: Kit) {
 
 export function talentPresentation(talent: Talent, kit?: Kit) {
   if (!kit) return talent
-  const name = kitNames[talent.id]?.[kit === 'guardian' ? 0 : 1] ?? talent.name
+  const name = (kit === 'mage' ? undefined : kitNames[talent.id]?.[kit === 'guardian' ? 0 : 1]) ?? talent.name
   const interrupt = kits[kit].seal
   const attack = kits[kit].strike
   const amount = talentAmount(talent,kit)

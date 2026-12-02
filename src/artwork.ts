@@ -9,15 +9,32 @@ export type Model = 'KnightCharacter' | 'Stag' | 'Bull' | 'Wolf' | 'PineTree_1' 
   | 'BirchTree_2' | 'BirchTree_Dead_2' | 'Rock_5' | 'Rock_Moss_3' | 'Flowers'
   | 'Bush_2' | 'Grass_2' | 'TreeStump' | 'Houses_FirstAge_2_Level2'
 
-export type Artwork = Record<Model, GLTF>
+export type Artwork = Record<Exclude<Model,'Bull'>,GLTF> & {Bull?:GLTF}
 
-export async function loadArtwork(): Promise<Artwork> {
+export async function loadSentinel(artwork: Artwork) {
+  artwork.Bull ??= await new GLTFLoader().loadAsync(urls['./art/models/Bull.glb'])
+}
+
+export async function loadArtwork(onProgress?: (loaded:number,total:number,stage:string)=>void, deferSentinel=false): Promise<Artwork> {
   const loader = new GLTFLoader()
-  const entries = await Promise.all(Object.entries(urls).map(async ([path, url]) => {
-    const name = path.slice(path.lastIndexOf('/') + 1, -4)
-    return [name, await loader.loadAsync(url)]
-  }))
-  return Object.fromEntries(entries) as Artwork
+  const entries = Object.entries(urls).filter(([path])=>!deferSentinel || !path.endsWith('/Bull.glb'))
+  const total = entries.length
+  let loaded = 0
+  const files = async (group: typeof entries, stage: string) => {
+    onProgress?.(loaded,total,stage)
+    return Promise.all(group.map(async ([path,url])=>{
+      const name=path.slice(path.lastIndexOf('/')+1,-4)
+      const model=await loader.loadAsync(url)
+      onProgress?.(++loaded,total,stage)
+      return [name,model] as const
+    }))
+  }
+  const isCharacter=([path]:[string,string])=>path.endsWith('/KnightCharacter.glb')
+  const isEnemy=([path]:[string,string])=>/\/(Wolf|Stag|Bull)\.glb$/.test(path)
+  const character=await files(entries.filter(isCharacter),'Preparing characters')
+  const creatures=entries.filter(isEnemy)
+  const landscape=await files(entries.filter(entry=>!isCharacter(entry)&&!isEnemy(entry)),'Building Amber Ford')
+  return Object.fromEntries([...character,...landscape,...await files(creatures,'Preparing encounters')]) as Artwork
 }
 
 function normalizingMatrix(source: T.Object3D, height: number) {
@@ -91,7 +108,7 @@ export class Actor {
     this.animate('Idle', 0)
   }
 
-  animate(name: string, dt: number, speed = 1, progress?: number, once = false) {
+  animate(name: string, dt: number, speed = 1, progress?: number, once = false, snap = false) {
     const action = this.actions.get(name) ?? this.actions.get('Idle')!
     if (action !== this.current) {
       // Stop older blends before handling another clip. It keeps rapid input from leaving an old pose active.
@@ -101,6 +118,10 @@ export class Actor {
       action.clampWhenFinished = once
       action.fadeIn(this.current ? .1 : 0).play()
       this.current = action
+    }
+    if (snap) {
+      for (const other of this.actions.values()) if (other !== action && other.isScheduled()) other.stop()
+      action.stopFading().setEffectiveWeight(1)
     }
     action.paused = progress !== undefined
     action.setEffectiveTimeScale(speed)
